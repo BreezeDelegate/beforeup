@@ -16,7 +16,7 @@ import (
 // Each test below reproduces output captured from Docker Compose 5.8.1,
 // Docker Engine 29.10.2 or ss, where v0.4.6 reported something wrong.
 
-const anonymousVolume = "3e4666a95c8e9b601b1000614f0a8ff7144aca019197da5a094c38807c4bec75"
+const generatedVolumeName = "3e4666a95c8e9b601b1000614f0a8ff7144aca019197da5a094c38807c4bec75"
 
 // liveHost serves one running container, deadbeef1234, for the service "web".
 func liveHost(plan, image, env, ports, mounts, imageVolumes string) Host {
@@ -109,7 +109,7 @@ func TestImageDeclaredVolumeIsNotARemovedMount(t *testing.T) {
 	mount := func(name string) string {
 		return fmt.Sprintf(`[{"Type":"volume","Name":"%s","Source":"/v","Destination":"/data"}]`, name)
 	}
-	r := compareReport(t, liveHost(plan, `"redis:7-alpine"`, `[]`, `{}`, mount(anonymousVolume), `{"/data":{}}`))
+	r := compareReport(t, liveHost(plan, `"redis:7-alpine"`, `[]`, `{}`, mount(generatedVolumeName), `{"/data":{}}`))
 	if hasID(r, "MOUNT_REMOVED") || !hasID(r, "RUNNING_MATCH") {
 		t.Fatalf("anonymous volume created by the image was reported as removed: %+v", r)
 	}
@@ -118,7 +118,7 @@ func TestImageDeclaredVolumeIsNotARemovedMount(t *testing.T) {
 		t.Fatal("removed named volume was hidden")
 	}
 	// An anonymous volume the image does not declare came from the Compose file.
-	if !hasID(compareReport(t, liveHost(plan, `"redis:7-alpine"`, `[]`, `{}`, mount(anonymousVolume), `null`)), "MOUNT_REMOVED") {
+	if !hasID(compareReport(t, liveHost(plan, `"redis:7-alpine"`, `[]`, `{}`, mount(generatedVolumeName), `null`)), "MOUNT_REMOVED") {
 		t.Fatal("removed anonymous volume was hidden")
 	}
 }
