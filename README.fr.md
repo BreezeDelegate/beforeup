@@ -1,8 +1,4 @@
-<p align="center">
-  <img src="assets/readme-banner.webp" alt="BeforeUp : contrôles Docker Compose avant déploiement" width="800" />
-</p>
-
-# BeforeUp
+<img src="assets/readme-banner.webp" alt="BeforeUp : contrôles Docker Compose avant déploiement" width="100%">
 
 <p align="center">
   <a href="https://github.com/BreezeDelegate/beforeup/releases"><img alt="GitHub release file downloads" src="https://img.shields.io/github/downloads/BreezeDelegate/beforeup/total?label=release%20file%20downloads" /></a>
