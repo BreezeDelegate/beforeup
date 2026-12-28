@@ -199,3 +199,20 @@ func TestSamePathAcrossDockerDesktopForms(t *testing.T) {
 		t.Error("Linux paths are case-sensitive")
 	}
 }
+
+func TestIncompletePlanIsNeverReportedAsSafe(t *testing.T) {
+	f := changed("", nil)
+	h := f.host()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.Run = func(c context.Context, command string, args ...string) ([]byte, error) {
+		if args[0] == "diff" {
+			cancel()
+		}
+		return f.host().Run(c, command, args...)
+	}
+	r, err := plan(ctx, Options{}, h, "linux")
+	if exitCode(r, err, false) == 0 || !hasID(r, "TOO_SLOW") {
+		t.Fatalf("%+v", r)
+	}
+}

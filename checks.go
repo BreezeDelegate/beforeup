@@ -90,7 +90,15 @@ func check(parent context.Context, o Options, h Host, hostOS string) (Report, er
 	e.compose = composeVersion(ctx, h)
 	resourceChecks(ctx, h, m, &r)
 	hostChecks(ctx, o, h, m, e, hostOS, nil, &r)
+	timeCheck(ctx, &r)
 	return r, nil
+}
+
+// timeCheck says so when the time limit cut some checks short.
+func timeCheck(ctx context.Context, r *Report) {
+	if ctx.Err() != nil {
+		r.add("TOO_SLOW", "blocker", "", "Docker was too slow to answer, so this result is incomplete.", "Run BeforeUp again when the machine is less busy.")
+	}
 }
 
 func thisOS() string { return runtime.GOOS }
@@ -181,7 +189,11 @@ func portCollisions(m model, selected map[string]bool, r *Report) {
 func portChecks(ctx context.Context, h Host, m model, e engine, hostOS string, ports []plannedPort, r *Report) {
 	tcp, udp, err := listeners(ctx, h, hostOS)
 	if err != nil {
-		r.add("SOCKETS", "warning", "", "The ports in use on this machine could not be read.", "On Linux, install the iproute2 package, which provides ss.")
+		advice := ""
+		if hostOS == "linux" && ctx.Err() == nil {
+			advice = "Install the iproute2 package, which provides ss."
+		}
+		r.add("SOCKETS", "warning", "", "The ports in use on this machine could not be read.", advice)
 	}
 	before := len(r.Findings)
 	threshold := -1

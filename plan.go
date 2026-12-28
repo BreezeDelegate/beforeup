@@ -217,6 +217,7 @@ func plan(parent context.Context, o Options, h Host, hostOS string) (Report, err
 	if len(selected) > 0 {
 		hostChecks(ctx, o, h, m, e, hostOS, selected, &r)
 	}
+	timeCheck(ctx, &r)
 	return r, nil
 }
 
