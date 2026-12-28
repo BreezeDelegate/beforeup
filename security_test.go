@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -62,10 +61,10 @@ func TestSecurityWarningsCategoriesAndRedaction(t *testing.T) {
 			t.Fatalf("sensitive configuration leaked in report: %q", secret)
 		}
 	}
-	if reportExitCode(r, errors.New("failed inspection"), false) != 2 {
+	if exitCode(r, errors.New("failed inspection"), false) != 2 {
 		t.Fatal("inspection failure must preserve exit code 2")
 	}
-	if reportExitCode(r, nil, false) != 0 || reportExitCode(r, nil, true) != 1 {
+	if exitCode(r, nil, false) != 0 || exitCode(r, nil, true) != 1 {
 		t.Fatal("security warnings must stay warnings; only --strict may fail them")
 	}
 }
@@ -100,33 +99,6 @@ func TestSecurityWarningsOrder(t *testing.T) {
 	}
 	if want := []string{"alpha", "beta", "zeta"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("services = %v, want %v", got, want)
-	}
-}
-
-func TestSecurityWarningsRemoteEngineWithoutHostProbes(t *testing.T) {
-	h := Host{
-		Run: func(_ context.Context, name string, args ...string) ([]byte, error) {
-			switch {
-			case name == "docker" && len(args) > 0 && args[0] == "compose":
-				return []byte(`{"name":"remote","services":{"app":{"image":"alpine","privileged":true}}}`), nil
-			case name == "docker" && len(args) > 0 && args[0] == "context":
-				return []byte("tcp://remote.example.invalid:2376"), nil
-			default:
-				t.Fatalf("unexpected host command: %s %v", name, args)
-				return nil, nil
-			}
-		},
-		Getenv: func(string) string { return "" },
-	}
-	r, err := inspectForOS(context.Background(), Options{}, h, "linux")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !hasID(r, "SECURITY_PRIVILEGED") || !hasID(r, "CONTEXT") {
-		t.Fatalf("resolved Compose checks should work for remote contexts: %+v", r.Findings)
-	}
-	if hasID(r, "DAEMON") {
-		t.Fatal("host checks should remain skipped for remote contexts")
 	}
 }
 

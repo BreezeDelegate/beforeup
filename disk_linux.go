@@ -1,6 +1,9 @@
 package main
 
-import "syscall"
+import (
+	"os"
+	"syscall"
+)
 
 func freeBytes(path string) (uint64, error) {
 	var s syscall.Statfs_t
@@ -9,3 +12,5 @@ func freeBytes(path string) (uint64, error) {
 	}
 	return s.Bavail * uint64(s.Bsize), nil
 }
+
+func ansiReady(*os.File) bool { return true }
