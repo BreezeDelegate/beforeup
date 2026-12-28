@@ -2,7 +2,6 @@ package main
 
 import (
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
@@ -10,13 +9,7 @@ import (
 // the host. Compose has already left out services whose profile is inactive.
 // It does not treat a risky declaration as proof of an exploitable vulnerability.
 func securityWarnings(m model, r *Report) {
-	names := make([]string, 0, len(m.Services))
-	for name := range m.Services {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
-	for _, name := range names {
+	for _, name := range m.serviceNames() {
 		svc := m.Services[name]
 		if svc.Privileged {
 			r.add("SECURITY_PRIVILEGED", "warning", name,

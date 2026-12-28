@@ -3,306 +3,233 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
+	"os/exec"
+	"reflect"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
-// Linux fixture tests exercise Linux diagnostics on every Go test host.
-func inspectLinux(ctx context.Context, opts Options, host Host) (Report, error) {
-	return inspectForOS(ctx, opts, host, "linux")
+func one(service string) *fake {
+	return &fake{config: `{"name":"demo","services":{"web":{"image":"demo:1"` + service + `}}}`}
 }
 
-const goodModel = `{"name":"example","services":{"web":{"ports":[{"published":"8080","host_ip":"127.0.0.1","protocol":"tcp"}],"volumes":[{"type":"bind","source":"/missing/sample","bind":{"create_host_path":false}}]},"api":{"ports":[],"volumes":[]}}}`
-
-func fakeHost(config string) Host {
-	return Host{
-		Run: func(_ context.Context, command string, args ...string) ([]byte, error) {
-			k := command + " " + strings.Join(args, " ")
-			switch {
-			case strings.HasPrefix(k, "docker compose "):
-				return []byte(config), nil
-			case strings.HasPrefix(k, "docker context inspect"):
-				return []byte("unix:///var/run/docker.sock\n"), nil
-			case strings.HasPrefix(k, "docker info"):
-				return []byte("/var/lib/docker\n"), nil
-			case strings.HasPrefix(k, "ss -H -ltn"):
-				return []byte("LISTEN 0 128 127.0.0.1:8080 0.0.0.0:*\n"), nil
-			case strings.HasPrefix(k, "ss -H -lun"):
-				return []byte("UNCONN 0 0 0.0.0.0:5353 0.0.0.0:*\n"), nil
-			default:
-				return nil, fmt.Errorf("unexpected command %q", k)
-			}
-		},
-		Stat:   func(string) (os.FileInfo, error) { return nil, os.ErrNotExist },
-		Free:   func(string) (uint64, error) { return 100 * 1073741824, nil },
-		Getenv: func(string) string { return "" },
-	}
+func published(port, ip, protocol string) string {
+	return `,"ports":[{"target":80,"published":"` + port + `","host_ip":"` + ip + `","protocol":"` + protocol + `"}]`
 }
-func find(r Report, id string) (Finding, bool) {
-	for _, f := range r.Findings {
-		if f.ID == id {
-			return f, true
+
+func TestPortsInUse(t *testing.T) {
+	for _, c := range []struct{ name, ip, socket, os, level string }{
+		{"same address", "127.0.0.1", "LISTEN 0 128 127.0.0.1:8080 0.0.0.0:*", "linux", "blocker"},
+		{"all addresses", "", "LISTEN 0 128 0.0.0.0:8080 0.0.0.0:*", "linux", "blocker"},
+		{"IPv6 loopback only", "0.0.0.0", "LISTEN 0 128 [::1]:8080 [::]:*", "linux", ""},
+		{"maybe dual stack", "0.0.0.0", "LISTEN 0 128 [::]:8080 [::]:*", "linux", "warning"},
+		{"other port", "", "LISTEN 0 128 0.0.0.0:9090 0.0.0.0:*", "linux", ""},
+		{"Windows, same address", "", "  TCP    0.0.0.0:8080    0.0.0.0:0    ABH\u00d6REN    12", "windows", "blocker"},
+		{"Windows, connection", "", "  TCP    10.0.0.2:8080    1.2.3.4:443    ESTABLISHED    12", "windows", ""},
+		{"Windows, loopback only", "", "  TCP    127.0.0.1:8080    0.0.0.0:0    LISTENING    12", "windows", "warning"},
+	} {
+		f := one(published("8080", c.ip, "tcp"))
+		f.tcp = c.socket + "\n"
+		if c.os == "windows" {
+			f.info = `{"OSType":"linux","OperatingSystem":"Docker Desktop"}`
+		}
+		r := checkOf(t, f, c.os)
+		if got := find(r, "PORT_IN_USE").Level; got != c.level {
+			t.Errorf("%s: got %q, want %q: %+v", c.name, got, c.level, r.Findings)
 		}
 	}
-	return Finding{}, false
 }
-func TestInspectDetectsRealHostProblems(t *testing.T) {
-	r, e := inspectLinux(context.Background(), Options{MinFreeGiB: 2}, fakeHost(goodModel))
-	if e != nil {
-		t.Fatal(e)
+
+func TestPortsThatCannotBeChecked(t *testing.T) {
+	r := checkOf(t, one(published("8000-8010", "", "tcp")), "linux")
+	if !hasID(r, "PORT_RANGE") || hasID(r, "PORTS") {
+		t.Fatalf("%+v", r)
 	}
-	if r.Project != "example" {
-		t.Fatalf("project: %s", r.Project)
+	if r := checkOf(t, one(published("0", "", "tcp")), "linux"); r.Summary.Warnings+r.Summary.Blockers != 0 {
+		t.Fatalf("%+v", r)
 	}
-	if r.Summary.Blockers != 1 {
-		t.Fatalf("expected missing hard bind blocker: %+v", r)
+	f := one(published("8080", "", "tcp"))
+	f.fail = map[string]error{"ss -H": exec.ErrNotFound}
+	if r := checkOf(t, f, "linux"); !hasID(r, "SOCKETS") || hasID(r, "PORTS") {
+		t.Fatalf("%+v", r)
 	}
-	if _, yes := find(r, "BIND_MISSING"); !yes {
-		t.Fatal("missing bind not detected")
-	}
-	if _, yes := find(r, "PORT_IN_USE"); !yes {
-		t.Fatal("host port conflict not detected")
-	}
-	if r.Summary.Passed < 2 {
-		t.Fatal("missing baseline checks")
-	}
-}
-func TestShortBindIsWarningNotBlocker(t *testing.T) {
-	raw := `{"name":"x","services":{"api":{"volumes":[{"type":"bind","source":"/missing/sample","bind":{}}]}}}`
-	r, e := inspectLinux(context.Background(), Options{}, fakeHost(raw))
-	if e != nil {
-		t.Fatal(e)
-	}
-	f, ok := find(r, "BIND_MISSING")
-	if !ok || f.Level != "warning" {
+	f.fail = map[string]error{"publish=": exec.ErrNotFound}
+	if r := checkOf(t, f, "linux"); !hasID(r, "PORT_OWNERS_UNKNOWN") || hasID(r, "PORTS") {
 		t.Fatalf("%+v", r)
 	}
 }
-func TestRemoteContextSkipsHostChecks(t *testing.T) {
-	h := fakeHost(goodModel)
-	h.Run = func(_ context.Context, command string, args ...string) ([]byte, error) {
-		joined := command + " " + strings.Join(args, " ")
-		if strings.HasPrefix(joined, "docker compose ") {
-			return []byte(goodModel), nil
-		}
-		if strings.HasPrefix(joined, "docker context inspect") {
-			return []byte("tcp://remote.example:2376"), nil
-		}
-		t.Fatalf("unexpected local operation: %s", joined)
-		return nil, nil
-	}
-	r, e := inspectLinux(context.Background(), Options{}, h)
-	if e != nil {
-		t.Fatal(e)
-	}
-	if r.Summary.Blockers != 0 || !hasID(r, "CONTEXT") || hasID(r, "BIND_MISSING") {
-		t.Fatalf("remote must skip local findings: %+v", r)
-	}
-}
-func TestUnknownSocketStateDoesNotClaimFreePorts(t *testing.T) {
-	h := fakeHost(goodModel)
-	old := h.Run
-	h.Run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		if name == "ss" {
-			return nil, errors.New("ss unavailable")
-		}
-		return old(ctx, name, args...)
-	}
-	r, e := inspectLinux(context.Background(), Options{}, h)
-	if e != nil {
-		t.Fatal(e)
-	}
-	if hasID(r, "PORTS") || !hasID(r, "SOCKETS") {
-		t.Fatalf("must not claim clear ports: %+v", r)
-	}
-}
-func TestDiskWarningDoesNotClaimImageSize(t *testing.T) {
-	h := fakeHost(`{"name":"x","services":{"api":{}}}`)
-	h.Free = func(string) (uint64, error) { return 1024, nil }
-	r, e := inspectLinux(context.Background(), Options{MinFreeGiB: 2}, h)
-	if e != nil {
-		t.Fatal(e)
-	}
-	f, ok := find(r, "DISK_LOW")
-	if !ok || !strings.Contains(f.Advice, "does not estimate") {
+
+func TestTwoServicesOnOnePort(t *testing.T) {
+	f := &fake{config: `{"name":"demo","services":{"a":{"ports":[{"published":"53","protocol":"udp"}]},"b":{"ports":[{"published":"53","protocol":"udp"}]},"c":{"ports":[{"published":"53","protocol":"tcp"}]}}}`}
+	r := checkOf(t, f, "linux")
+	if got := find(r, "PORT_COLLISION"); got.Service != "b" || r.Summary.Blockers != 1 {
 		t.Fatalf("%+v", r)
 	}
 }
-func TestComposeErrorDoesNotLeakStderr(t *testing.T) {
-	h := fakeHost(goodModel)
-	h.Run = func(context.Context, string, ...string) ([]byte, error) {
-		return nil, fmt.Errorf("SECRET_API_KEY=do-not-print")
+
+func TestMissingFolders(t *testing.T) {
+	bind := func(extra string) *fake {
+		f := one(`,"build":{"context":"/ctx"},"volumes":[{"type":"bind","source":"/SECRET","target":"/data","bind":{` + extra + `}}]`)
+		f.missing = map[string]bool{"/SECRET": true, "/ctx": true}
+		return f
 	}
-	r, e := inspectLinux(context.Background(), Options{}, h)
-	if e == nil {
-		t.Fatal("must fail")
+	r := checkOf(t, bind(""), "linux")
+	if find(r, "BIND_MISSING").Level != "warning" || !hasID(r, "BUILD_CONTEXT_MISSING") {
+		t.Fatalf("%+v", r)
 	}
-	b := fmt.Sprint(r, e)
-	if strings.Contains(b, "do-not-print") {
-		t.Fatal("command error leaked")
+	if got := find(checkOf(t, bind(`"create_host_path":false`), "linux"), "BIND_MISSING"); got.Level != "blocker" || strings.Contains(got.Message, "SECRET") {
+		t.Fatalf("%+v", got)
 	}
-}
-func TestSocketAddressOverlaps(t *testing.T) {
-	cases := []struct {
-		a, b string
-		want bool
-	}{
-		{"127.0.0.1", "127.0.0.1", true},
-		{"127.0.0.1", "0.0.0.0", true},
-		{"0.0.0.0", "127.0.0.1", true},
-		{"127.0.0.1", "192.0.2.1", false},
-		{"::1", "::", true},
+	// Compose 2 leaves the option out when it is false; Docker Desktop ignores it.
+	f := bind("")
+	f.version = "2.40.3"
+	if find(checkOf(t, f, "linux"), "BIND_MISSING").Level != "blocker" {
+		t.Fatal("Compose 2 would refuse this folder")
 	}
-	for _, c := range cases {
-		if got := overlapping(c.a, c.b); got != c.want {
-			t.Errorf("%s %s: %v", c.a, c.b, got)
-		}
+	f.info = `{"OSType":"linux","OperatingSystem":"Docker Desktop"}`
+	if find(checkOf(t, f, "linux"), "BIND_MISSING").Level != "warning" {
+		t.Fatal("Docker Desktop creates this folder")
 	}
-}
-func TestCLIArgHandling(t *testing.T) {
-	var o, e bytes.Buffer
-	if code := start([]string{"version"}, &o, &e); code != 0 || strings.TrimSpace(o.String()) != version {
-		t.Fatal(o.String(), e.String(), code)
-	}
-	o.Reset()
-	e.Reset()
-	if code := start([]string{"check", "--format", "xml"}, &o, &e); code != 2 {
-		t.Fatal(code)
-	}
-}
-func TestComposeArgForwarding(t *testing.T) {
-	o := Options{Files: []string{"first.yml", "second.yml"}, EnvFiles: []string{"custom.env"}, Profiles: []string{"debug"}}
-	s := strings.Join(o.args(), " ")
-	for _, want := range []string{"-f first.yml -f second.yml", "--env-file custom.env", "--profile debug", "config --format json"} {
-		if !strings.Contains(s, want) {
-			t.Fatalf("missing %s in %s", want, s)
-		}
-	}
-}
-func TestRealComposeDoesNotMutateFixtures(t *testing.T) {
-	if os.Getenv("BEFOREUP_INTEGRATION") != "1" {
-		t.Skip("set BEFOREUP_INTEGRATION=1 for local Docker Compose integration")
-	}
-	dir := t.TempDir()
-	file := filepath.Join(dir, "compose.yaml")
-	yaml := "services:\n  web:\n    image: nginx:alpine\n    volumes:\n      - type: bind\n        source: " + filepath.Join(dir, "uncreated") + "\n        target: /data\n        bind:\n          create_host_path: false\n"
-	if e := os.WriteFile(file, []byte(yaml), 0600); e != nil {
-		t.Fatal(e)
-	}
-	opt := Options{Files: []string{file}}
-	ctx := context.Background()
-	modelRaw, e := run(ctx, "docker", opt.args()...)
-	if e != nil {
-		t.Fatalf("docker compose config unavailable: %v", e)
-	}
-	if !strings.Contains(string(modelRaw), "create_host_path") {
-		t.Fatal("docker did not preserve bind semantics")
-	}
-	if _, e := os.Stat(filepath.Join(dir, "uncreated")); !os.IsNotExist(e) {
-		t.Fatal("config unexpectedly created bind directory")
+	// /var/run/docker.sock exists in the Docker VM, not on Windows.
+	f = one(`,"volumes":[{"type":"bind","source":"/var/run/docker.sock","target":"/s"}]`)
+	f.missing = map[string]bool{"/var/run/docker.sock": true}
+	if hasID(checkOf(t, f, "windows"), "BIND_MISSING") {
+		t.Fatal("a path of the Docker VM was looked up on Windows")
 	}
 }
 
-func TestRealComposeSelectsProfiles(t *testing.T) {
-	if os.Getenv("BEFOREUP_INTEGRATION") != "1" {
-		t.Skip("set BEFOREUP_INTEGRATION=1 for local Docker Compose integration")
-	}
-	dir := t.TempDir()
-	file := filepath.Join(dir, "compose.yaml")
-	yaml := "services:\n  web:\n    image: nginx:alpine\n  debug:\n    image: nginx:alpine\n    profiles: [debug]\n    privileged: true\n"
-	if e := os.WriteFile(file, []byte(yaml), 0600); e != nil {
-		t.Fatal(e)
-	}
-	t.Setenv("COMPOSE_PROFILES", "")
-	os.Unsetenv("COMPOSE_PROFILES")
-	privileged := func(opt Options) bool {
-		opt.Files = []string{file}
-		r, e := inspect(context.Background(), opt, realHost())
-		if e != nil {
-			t.Fatal(e)
+func TestRemoteBuildContext(t *testing.T) {
+	for s, remote := range map[string]bool{"https://x/y.git": true, "git@x:y": true, "github.com/x/y": true, "/srv/github.com/x": false, `C:\app`: false} {
+		if remoteBuildContext(s) != remote {
+			t.Error(s)
 		}
-		return hasID(r, "SECURITY_PRIVILEGED")
-	}
-	if privileged(Options{}) {
-		t.Error("inactive service was checked")
-	}
-	for _, profile := range []string{"debug", "*"} {
-		if !privileged(Options{Profiles: []string{profile}}) {
-			t.Errorf("--profile %s was ignored", profile)
-		}
-	}
-	if e := os.WriteFile(filepath.Join(dir, ".env"), []byte("COMPOSE_PROFILES=debug\n"), 0600); e != nil {
-		t.Fatal(e)
-	}
-	if !privileged(Options{}) {
-		t.Error("COMPOSE_PROFILES from .env was ignored")
 	}
 }
-func TestDockerContextOverridesHostEnvironment(t *testing.T) {
-	h := fakeHost(goodModel)
+
+func TestExternalResourcesAndNames(t *testing.T) {
+	f := &fake{config: `{"name":"demo","networks":{"n":{"name":"proxy","external":true}},"volumes":{"v":{"name":"shared","external":true}},"services":{"web":{"container_name":"db"}}}`,
+		names: "db|other|db\n", fail: map[string]error{"network inspect": exec.ErrNotFound}}
+	r := checkOf(t, f, "linux")
+	for _, id := range []string{"EXTERNAL_NETWORK_MISSING", "EXTERNAL_VOLUME_MISSING", "CONTAINER_NAME_TAKEN"} {
+		if find(r, id).Level != "blocker" {
+			t.Errorf("%s missing: %+v", id, r)
+		}
+	}
+}
+
+func TestEngines(t *testing.T) {
+	f := one(published("8080", "", "tcp"))
+	f.context = "ssh://me@server"
+	if r := checkOf(t, f, "linux"); !hasID(r, "CONTEXT") || hasID(r, "PORTS") {
+		t.Fatalf("remote: %+v", r)
+	}
+	f = one("")
+	f.info = `{"OSType":"windows"}`
+	if r := checkOf(t, f, "windows"); !hasID(r, "WINDOWS_ENGINE_UNSUPPORTED") {
+		t.Fatalf("%+v", r)
+	}
+	f = one(published("80", "", "tcp"))
+	f.info = `{"OSType":"linux","SecurityOptions":["name=rootless"]}`
+	if r := checkOf(t, f, "linux"); !hasID(r, "ROOTLESS_LOW_PORT") {
+		t.Fatalf("%+v", r)
+	}
+	f = one("")
+	f.free = 1 << 30
+	if r := checkOf(t, f, "linux"); !hasID(r, "DISK_LOW") {
+		t.Fatalf("%+v", r)
+	}
+	// An explicit context wins over DOCKER_HOST.
+	h := (&fake{}).host()
 	h.Getenv = func(k string) string {
-		switch k {
-		case "DOCKER_CONTEXT":
-			return "remote-prod"
-		case "DOCKER_HOST":
-			return "unix:///var/run/docker.sock"
-		}
-		return ""
+		return map[string]string{"DOCKER_HOST": "tcp://1.2.3.4:2375", "DOCKER_CONTEXT": "local"}[k]
 	}
-	h.Run = func(_ context.Context, command string, args ...string) ([]byte, error) {
-		k := command + " " + strings.Join(args, " ")
-		if strings.HasPrefix(k, "docker compose") {
-			return []byte(goodModel), nil
-		}
-		if strings.Contains(k, "context inspect remote-prod") {
-			return []byte("tcp://remote:2376"), nil
-		}
-		return nil, fmt.Errorf("unexpected call: %s", k)
-	}
-	r, e := inspectLinux(context.Background(), Options{}, h)
-	if e != nil || !hasID(r, "CONTEXT") || hasID(r, "BIND_MISSING") {
-		t.Fatalf("wrong endpoint used: %+v / %v", r, e)
-	}
-}
-func TestBoundedOutput(t *testing.T) {
-	b := &boundedOutput{}
-	if n, e := b.Write([]byte("ok")); n != 2 || e != nil {
-		t.Fatalf("%d %v", n, e)
-	}
-	large := make([]byte, maxCommandOutput)
-	if _, e := b.Write(large); e == nil {
-		t.Fatal("large stdout must be refused")
-	}
-	if len(b.data) != 2 {
-		t.Fatal("buffer must not grow on refused output")
-	}
-}
-func TestPortProtocolIsolation(t *testing.T) {
-	list := parseSockets([]byte("LISTEN 0 128 127.0.0.1:8080 0.0.0.0:*\nUNCONN 0 0 [::]:5353 [::]:*\n"))
-	if !occupied(8080, "0.0.0.0", list) || !occupied(5353, "::1", list) || occupied(9090, "127.0.0.1", list) {
-		t.Fatalf("incorrect parse: %+v", list)
-	}
-}
-func TestMalformedConfigIsNotReportedAsSuccess(t *testing.T) {
-	h := fakeHost("{}")
-	r, e := inspectLinux(context.Background(), Options{}, h)
-	if e == nil || r.Summary.Blockers == 0 || hasID(r, "PORTS") {
-		t.Fatalf("invalid model: %+v / %v", r, e)
+	if !localDocker(context.Background(), h) {
+		t.Fatal("DOCKER_CONTEXT was ignored")
 	}
 }
 
-func TestTwoServicesClaimSameHostPort(t *testing.T) {
-	raw := `{"name":"x","services":{"one":{"ports":[{"host_ip":"0.0.0.0","published":"8088","protocol":"tcp"}]},"two":{"ports":[{"host_ip":"127.0.0.1","published":"8088","protocol":"tcp"}]}}}`
-	r, e := inspectLinux(context.Background(), Options{}, fakeHost(raw))
-	if e != nil {
-		t.Fatal(e)
+func TestUnsetVariablesAreNamed(t *testing.T) {
+	f := one("")
+	h := f.host()
+	h.Notes = func(ctx context.Context, c string, a ...string) ([]byte, []byte, error) {
+		out, err := h.Run(ctx, c, a...)
+		return out, []byte(`time="x" level=warning msg="The \"DB_PASS\" variable is not set. Defaulting to a blank string."`), err
 	}
-	f, found := find(r, "PORT_COLLISION")
-	if !found || f.Level != "blocker" {
-		t.Fatalf("duplicate host ports should block: %+v", r)
+	r, err := check(context.Background(), Options{}, h, "linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want(t, find(r, "VARIABLE_UNSET").Message, "DB_PASS")
+}
+
+func TestDollarSignsAreUnescaped(t *testing.T) {
+	r := Report{}
+	m, err := resolve(context.Background(), Options{}, one(`,"environment":{"A":"p$$a"}`).host(), &r)
+	if err != nil || *m.Services["web"].Environment["A"] != "p$a" || !bytes.Contains(m.resolved, []byte("p$$a")) {
+		t.Fatalf("%v %+v", err, m)
+	}
+}
+
+func TestSplitWords(t *testing.T) {
+	for line, words := range map[string][]string{
+		`sleep 900`:            {"sleep", "900"},
+		`sh -c "echo \"a b\""`: {"sh", "-c", `echo "a b"`},
+		`a '' 'b\c' d\ e`:      {"a", "", `b\c`, "d e"},
+		``:                     {},
+	} {
+		if got := splitWords(line); !reflect.DeepEqual(got, words) {
+			t.Errorf("%q: %q", line, got)
+		}
+	}
+}
+
+func TestOptionsAreForwarded(t *testing.T) {
+	got := Options{Files: []string{"a", "b"}, EnvFiles: []string{"e"}, Profiles: []string{"p"}, ProjectName: "n"}.compose("config")
+	if s := strings.Join(got, " "); s != "compose -p n -f a -f b --env-file e --profile p config" {
+		t.Fatal(s)
+	}
+}
+
+func TestCommandLine(t *testing.T) {
+	for _, c := range []struct {
+		args string
+		code int
+		text string
+	}{
+		{"help", 0, "Usage:"}, {"check --help", 0, "Usage:"}, {"-h", 0, "Usage:"}, {"version", 0, version}, {"--version", 0, version}, {"-v", 0, version},
+		{"nope", 2, "Unknown command"}, {"--nope", 2, "beforeup help"}, {"check extra", 2, "Unexpected"}, {"--format xml", 2, "text or json"},
+	} {
+		var out bytes.Buffer
+		if code := start(strings.Fields(c.args), &out, &out); code != c.code || !strings.Contains(out.String(), c.text) {
+			t.Errorf("%s: %d %s", c.args, code, out.String())
+		}
+	}
+	r := Report{}
+	r.add("X", "warning", "", "", "")
+	if exitCode(r, nil, false) != 0 || exitCode(r, nil, true) != 1 {
+		t.Error("only --strict turns warnings into a failure")
+	}
+}
+
+func TestOutputLimit(t *testing.T) {
+	b := boundedOutput{data: make([]byte, maxCommandOutput-1)}
+	if _, err := b.Write([]byte("ab")); err == nil {
+		t.Fatal("no limit")
+	}
+}
+
+// The Compose plugin can outlive docker and keep its output open.
+func TestTimeLimitAppliesToChildren(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs sh")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	begin := time.Now()
+	run(ctx, "sh", "-c", "sleep 20 & wait")
+	if time.Since(begin) > 5*time.Second {
+		t.Fatal("the time limit was ignored")
 	}
 }

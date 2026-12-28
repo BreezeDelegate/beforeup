@@ -1,26 +1,28 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
-False warnings removed, each reproduced with Docker Compose 5.8.1 and Docker Engine 29.10.2:
+BeforeUp now answers one question: what will `docker compose up` do?
 
-- Values and paths containing a dollar sign no longer appear as changed or missing.
-- Files behind Compose `secrets` and `configs`, and anonymous volumes created by an image such as `redis:7-alpine`, no longer appear as removed mounts.
-- A UDP port already published by the same service is recognized instead of being reported as busy.
-- Containers started with `docker compose run` no longer count as replicas.
-- Port `0` (any free port) is no longer reported as invalid, and `github.com/...` build contexts are no longer treated as local folders.
-- An IPv6 loopback listener no longer conflicts with a port published on `0.0.0.0` only.
+- `beforeup` lists every service with what happens to it (created, recreated, started, unchanged, left over) and why, by name: variables, ports, volumes, image, command, networks and more. It uses the fingerprints of Compose itself, so an unchanged project gives no false alarm.
+- It warns about data: files written inside a container that is going to be replaced, a service that moves to another volume, a volume Compose would offer to erase, a renamed project that would start again with empty volumes.
+- A problem that makes `up` fail is now a blocker, so `beforeup && docker compose up -d` stops in time. New ones: missing external network or volume, container name already taken, port held by a removed service.
+- Services with several replicas, stopped containers and services that share a network are now covered.
+- Windows with Docker Desktop is supported: ports and folders are checked there too.
+- Variables without a value are listed.
+- An installation script for Linux.
 
-Missed problems now found:
+Changes to know about:
 
-- Services enabled by `COMPOSE_PROFILES` in the project's `.env` file were silently skipped. BeforeUp now relies on the services selected by Compose.
-- A published port range no longer comes with a passing port check, since ranges are not checked.
-- Listeners tied to a network interface, such as `127.0.0.53%lo`, are now matched.
-- The time limit now also applies to the Compose plugin process.
+- `beforeup compare` still works and is the same as `beforeup`. Its output and the JSON are different from 0.4: there is a new `services` list, and several IDs changed.
+- Names of variables and labels are now shown. Values still never are.
+- Security advice is only in `beforeup check`.
 
-Clearer messages: missing `docker` command, Compose timeout, ports used by a container outside Compose. `--version`, `-v` and `beforeup compare --help` now work as expected.
+Fixed since 0.4.6:
 
-The READMEs are shorter; the full list of diagnostics moved to `docs/findings.md`.
+- False warnings about dollar signs, `secrets` and `configs` files, volumes created by an image, UDP ports, port `0`, `docker compose run` containers, `github.com/...` build contexts and IPv6 loopback listeners.
+- Services enabled by `COMPOSE_PROFILES` in `.env` were skipped.
+- The time limit did not apply to the Compose plugin.
 
 ## 0.4.6 (Linux stable, Windows amd64 experimental)
 
