@@ -30,6 +30,8 @@ cases = [
     ("security-inactive-profile", "services:\n  dormant:\n    image: alpine:3.22\n    profiles: [review]\n    privileged: true\n", ["NO_ACTIVE_SERVICES"], ["SECURITY_PRIVILEGED"], None),
     ("security-active-profile", "services:\n  dormant:\n    image: alpine:3.22\n    profiles: [review]\n    privileged: true\n", ["SECURITY_PRIVILEGED"], [], ["--profile", "review"]),
     ("image-not-validated", 'services:\n  web:\n    image: example.invalid/will-not-pull:no-such-tag\n', [], [], None),
+    ("port-range", 'services:\n  web:\n    image: nginx:alpine\n    ports: ["18400-18410:80"]\n', ["PORT_RANGE"], ["PORTS"], None),
+    ("remote-build-context", 'services:\n  web:\n    build: github.com/docker/awesome-compose.git\n', [], ["BUILD_CONTEXT_MISSING"], None),
     ("missing-required-variable", 'services:\n  web:\n    image: "nginx:${REQUIRED_IMAGE_TAG:?tag needed}"\n', ["COMPOSE"], [], None),
 ]
 

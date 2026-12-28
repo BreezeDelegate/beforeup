@@ -138,23 +138,15 @@ func TestWindowsDeclaredPortCases(t *testing.T) {
 		name           string
 		secondHost     string
 		secondProtocol string
-		secondProfile  string
-		enabled        bool
 		collision      bool
 	}{
-		{"same host and protocol", "127.0.0.1", "tcp", "", false, true},
-		{"different protocol", "127.0.0.1", "udp", "", false, false},
-		{"different host IP", "127.0.0.2", "tcp", "", false, false},
-		{"inactive profile", "127.0.0.1", "tcp", "debug", false, false},
-		{"enabled profile", "127.0.0.1", "tcp", "debug", true, true},
+		{"same host and protocol", "127.0.0.1", "tcp", true},
+		{"different protocol", "127.0.0.1", "udp", false},
+		{"different host IP", "127.0.0.2", "tcp", false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			profile := ""
-			if tc.secondProfile != "" {
-				profile = `,"profiles":["debug"]`
-			}
-			raw := `{"name":"example","services":{"first":{"ports":[{"published":"48093","host_ip":"127.0.0.1","protocol":"tcp"}]},"second":{"ports":[{"published":"48093","host_ip":"` + tc.secondHost + `","protocol":"` + tc.secondProtocol + `"}]` + profile + `}}}`
+			raw := `{"name":"example","services":{"first":{"ports":[{"published":"48093","host_ip":"127.0.0.1","protocol":"tcp"}]},"second":{"ports":[{"published":"48093","host_ip":"` + tc.secondHost + `","protocol":"` + tc.secondProtocol + `"}]}}}`
 			h := windowsHost(t, "npipe:////./pipe/docker_engine", "linux", "Docker Desktop")
 			originalRun := h.Run
 			h.Run = func(ctx context.Context, command string, args ...string) ([]byte, error) {
@@ -163,11 +155,7 @@ func TestWindowsDeclaredPortCases(t *testing.T) {
 				}
 				return originalRun(ctx, command, args...)
 			}
-			var options Options
-			if tc.enabled {
-				options.Profiles = []string{"debug"}
-			}
-			r, err := inspectForOS(context.Background(), options, h, "windows")
+			r, err := inspectForOS(context.Background(), Options{}, h, "windows")
 			if err != nil {
 				t.Fatal(err)
 			}

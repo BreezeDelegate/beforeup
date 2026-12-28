@@ -207,32 +207,39 @@ func TestRealComposeDoesNotMutateFixtures(t *testing.T) {
 	}
 }
 
-func TestInactiveComposeProfileIsIgnored(t *testing.T) {
-	raw := `{"name":"x","services":{"debug":{"profiles":["debug"],"ports":[{"published":"8080","protocol":"tcp"}],"volumes":[{"type":"bind","source":"/missing/debug","bind":{"create_host_path":false}}]}}}`
-	h := fakeHost(raw)
-	r, e := inspectLinux(context.Background(), Options{}, h)
-	if e != nil {
+func TestRealComposeSelectsProfiles(t *testing.T) {
+	if os.Getenv("BEFOREUP_INTEGRATION") != "1" {
+		t.Skip("set BEFOREUP_INTEGRATION=1 for local Docker Compose integration")
+	}
+	dir := t.TempDir()
+	file := filepath.Join(dir, "compose.yaml")
+	yaml := "services:\n  web:\n    image: nginx:alpine\n  debug:\n    image: nginx:alpine\n    profiles: [debug]\n    privileged: true\n"
+	if e := os.WriteFile(file, []byte(yaml), 0600); e != nil {
 		t.Fatal(e)
 	}
-	if hasID(r, "BIND_MISSING") || hasID(r, "PORT_IN_USE") {
-		t.Fatalf("inactive service triggered findings: %+v", r)
-	}
-	r, e = inspectLinux(context.Background(), Options{Profiles: []string{"debug"}}, h)
-	if e != nil {
-		t.Fatal(e)
-	}
-	if !hasID(r, "BIND_MISSING") || !hasID(r, "PORT_IN_USE") {
-		t.Fatalf("active profile missing findings: %+v", r)
-	}
-	h.Getenv = func(k string) string {
-		if k == "COMPOSE_PROFILES" {
-			return "debug,other"
+	t.Setenv("COMPOSE_PROFILES", "")
+	os.Unsetenv("COMPOSE_PROFILES")
+	privileged := func(opt Options) bool {
+		opt.Files = []string{file}
+		r, e := inspect(context.Background(), opt, realHost())
+		if e != nil {
+			t.Fatal(e)
 		}
-		return ""
+		return hasID(r, "SECURITY_PRIVILEGED")
 	}
-	r, e = inspectLinux(context.Background(), Options{}, h)
-	if e != nil || !hasID(r, "BIND_MISSING") {
-		t.Fatalf("env profile ignored: %+v / %v", r, e)
+	if privileged(Options{}) {
+		t.Error("inactive service was checked")
+	}
+	for _, profile := range []string{"debug", "*"} {
+		if !privileged(Options{Profiles: []string{profile}}) {
+			t.Errorf("--profile %s was ignored", profile)
+		}
+	}
+	if e := os.WriteFile(filepath.Join(dir, ".env"), []byte("COMPOSE_PROFILES=debug\n"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if !privileged(Options{}) {
+		t.Error("COMPOSE_PROFILES from .env was ignored")
 	}
 }
 func TestDockerContextOverridesHostEnvironment(t *testing.T) {

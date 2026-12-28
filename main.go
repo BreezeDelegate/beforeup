@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -26,7 +27,7 @@ func (f *listFlag) Set(v string) error {
 func usage(w io.Writer) {
 	fmt.Fprintln(w, "BeforeUp: check a Docker Compose project against the local host before starting it.")
 	fmt.Fprintln(w, "Usage: beforeup check [-f compose.yaml] [--env-file .env] [--profile NAME] [--format text|json] [--min-free-gib N] [--strict]")
-	fmt.Fprintln(w, "       beforeup compare [-f compose.yaml] [--format text|json] [--strict] (compare against running services)")
+	fmt.Fprintln(w, "       beforeup compare [same options] (also compare with the running containers)")
 	fmt.Fprintln(w, "       beforeup version")
 	fmt.Fprintln(w, "No containers are created or started by BeforeUp.")
 }
@@ -37,7 +38,7 @@ func start(args []string, out, errw io.Writer) int {
 		return 2
 	}
 	switch args[0] {
-	case "version":
+	case "version", "-v", "--version":
 		fmt.Fprintln(out, version)
 		return 0
 	case "help", "-h", "--help":
@@ -48,8 +49,12 @@ func start(args []string, out, errw io.Writer) int {
 		usage(errw)
 		return 2
 	}
-	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	fs.SetOutput(errw)
+	fs.Usage = func() {
+		fmt.Fprintf(errw, "Options for beforeup %s:\n", args[0])
+		fs.PrintDefaults()
+	}
 	var files, envFiles, profiles listFlag
 	var format string
 	var minFree uint64
@@ -62,6 +67,9 @@ func start(args []string, out, errw io.Writer) int {
 	fs.Uint64Var(&minFree, "min-free-gib", 2, "Warn when Docker filesystem has less than N GiB free; 0 disables this check")
 	fs.BoolVar(&strict, "strict", false, "Treat warnings as a nonzero exit status (for CI)")
 	if e := fs.Parse(args[1:]); e != nil {
+		if errors.Is(e, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	if fs.NArg() > 0 || (format != "text" && format != "json") {

@@ -22,6 +22,8 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 mkdir -p "$base/old" "$base/new"
+echo synthetic > "$base/token.txt"
+echo synthetic > "$base/settings.txt"
 cat > "$base/compose.yaml" <<EOF
 name: $project
 services:
@@ -32,12 +34,21 @@ services:
     command: ["sleep", "90"]
     environment:
       MODE: before
+      LITERAL_DOLLAR: "a\$\$b"
+    secrets: [token]
+    configs: [settings]
     volumes:
       - type: bind
         source: $base/old
         target: /data
         bind:
           create_host_path: false
+secrets:
+  token:
+    file: $base/token.txt
+configs:
+  settings:
+    file: $base/settings.txt
 EOF
 docker compose -p "$project" -f "$base/compose.yaml" up -d --no-build --pull never >/dev/null
 "$binary" compare -f "$base/compose.yaml" --format json > "$base/baseline.json"

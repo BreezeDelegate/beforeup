@@ -7,8 +7,9 @@ import (
 )
 
 // securityWarnings inspects only the resolved Compose model. It does not query
-// the host or treat a risky declaration as proof of an exploitable vulnerability.
-func securityWarnings(m model, selectedProfiles []string, envProfiles string, r *Report) {
+// the host. Compose has already left out services whose profile is inactive.
+// It does not treat a risky declaration as proof of an exploitable vulnerability.
+func securityWarnings(m model, r *Report) {
 	names := make([]string, 0, len(m.Services))
 	for name := range m.Services {
 		names = append(names, name)
@@ -17,9 +18,6 @@ func securityWarnings(m model, selectedProfiles []string, envProfiles string, r 
 
 	for _, name := range names {
 		svc := m.Services[name]
-		if !profileEnabled(svc.Profiles, selectedProfiles, envProfiles) {
-			continue
-		}
 		if svc.Privileged {
 			r.add("SECURITY_PRIVILEGED", "warning", name,
 				"Service requests privileged container mode.",

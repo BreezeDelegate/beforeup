@@ -122,6 +122,46 @@ func localImageUpdated(ctx context.Context, h Host, containerID, reference strin
 	a, b := strings.TrimSpace(string(running)), strings.TrimSpace(string(local))
 	return strings.HasPrefix(a, "sha256:") && strings.HasPrefix(b, "sha256:") && len(a) == 71 && len(b) == 71 && a != b
 }
+
+// Anonymous volumes get a generated 64-character name.
+func anonymousVolume(m containerMount) bool {
+	return m.Type == "volume" && len(m.Name) == 64 && checkedID(m.Name)
+}
+
+// imageVolumes returns the paths declared by VOLUME in the container's image.
+// Docker creates an anonymous volume for them without any Compose declaration.
+func imageVolumes(ctx context.Context, h Host, containerID string) map[string]struct{} {
+	raw, err := h.Run(ctx, "docker", "inspect", "--format", "{{.Image}}", containerID)
+	image := strings.TrimSpace(string(raw))
+	if err != nil || !strings.HasPrefix(image, "sha256:") {
+		return nil
+	}
+	raw, err = h.Run(ctx, "docker", "image", "inspect", "--format", "{{json .Config.Volumes}}", image)
+	var volumes map[string]struct{}
+	if err != nil || json.Unmarshal(raw, &volumes) != nil {
+		return nil
+	}
+	return volumes
+}
+
+// fileMounts adds the bind mounts Compose creates for file-based secrets and
+// configs. Relative or missing targets are resolved as Compose does.
+func fileMounts(grants []fileGrant, objects map[string]fileObject, dir string, add func(target, source string)) {
+	for _, grant := range grants {
+		file := objects[grant.Source].File
+		if file == "" {
+			continue
+		}
+		target := grant.Target
+		if target == "" {
+			target = grant.Source
+		}
+		if !strings.HasPrefix(target, "/") {
+			target = dir + target
+		}
+		add(target, file)
+	}
+}
 func parseOwners(raw []byte) ([]struct{ id, project, service string }, error) {
 	var out []struct{ id, project, service string }
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
@@ -136,7 +176,11 @@ func parseOwners(raw []byte) ([]struct{ id, project, service string }, error) {
 		if len(p) != 3 || !checkedID(p[0]) {
 			return nil, errors.New("invalid Docker container listing")
 		}
-		out = append(out, struct{ id, project, service string }{p[0], safeLabel(p[1]), safeLabel(p[2])})
+		project := ""
+		if p[1] != "" {
+			project = safeLabel(p[1])
+		}
+		out = append(out, struct{ id, project, service string }{p[0], project, safeLabel(p[2])})
 	}
 	return out, nil
 }
@@ -178,7 +222,8 @@ type owner struct {
 }
 
 func portOwners(ctx context.Context, h Host, port int, protocol, ip string) ([]owner, error) {
-	raw, err := h.Run(ctx, "docker", "ps", "--filter", fmt.Sprintf("publish=%d", port), "--format", `{{.ID}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}`)
+	// Docker assumes TCP when the filter has no protocol.
+	raw, err := h.Run(ctx, "docker", "ps", "--filter", fmt.Sprintf("publish=%d/%s", port, protocol), "--format", `{{.ID}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}`)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +244,7 @@ func portOwners(ctx context.Context, h Host, port int, protocol, ip string) ([]o
 	return owners, nil
 }
 func projectContainers(ctx context.Context, h Host, project string) (map[string]runningContainer, map[string]bool, error) {
-	raw, err := h.Run(ctx, "docker", "ps", "--filter", "label=com.docker.compose.project="+project, "--format", `{{.ID}}|{{.Label "com.docker.compose.service"}}`)
+	raw, err := h.Run(ctx, "docker", "ps", "--filter", "label=com.docker.compose.project="+project, "--filter", "label=com.docker.compose.oneoff=False", "--format", `{{.ID}}|{{.Label "com.docker.compose.service"}}`)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -245,7 +290,7 @@ func projectContainers(ctx context.Context, h Host, project string) (map[string]
 func plannedPublished(s service) map[string]bool {
 	out := map[string]bool{}
 	for _, p := range s.Ports {
-		if p.Published == "" {
+		if randomPort(p.Published) {
 			continue
 		}
 		proto := strings.ToLower(p.Protocol)
@@ -264,14 +309,14 @@ func runningPublished(c runningContainer) map[string]bool {
 			continue
 		}
 		for _, p := range entries {
-			if p.HostPort != "" {
+			if !randomPort(p.HostPort) {
 				out[normalizeHostIP(p.HostIP)+":"+p.HostPort+"/"+protoParts[1]] = true
 			}
 		}
 	}
 	return out
 }
-func comparison(ctx context.Context, h Host, model model, selected []string, envProfiles string, r *Report) {
+func comparison(ctx context.Context, h Host, model model, r *Report) {
 	live, scaled, err := projectContainers(ctx, h, model.Name)
 	if err != nil {
 		r.add("BASELINE_UNKNOWN", "warning", "", "Running Compose service state could not be inspected.", "Check Docker access and try again; no comparison is claimed.")
@@ -290,9 +335,6 @@ func comparison(ctx context.Context, h Host, model model, selected []string, env
 	compared := 0
 	for _, name := range names {
 		planned := model.Services[name]
-		if !profileEnabled(planned.Profiles, selected, envProfiles) {
-			continue
-		}
 		if scaled[name] {
 			r.add("REPLICAS_UNSUPPORTED", "warning", name, "Multiple running containers exist for this service; a reliable comparison is not available.", "Inspect each replica with Docker before changing this service. Other services are still checked.")
 			continue
@@ -368,10 +410,25 @@ func comparison(ctx context.Context, h Host, model model, selected []string, env
 				plannedMounts[v.Target] = struct{ Kind, Source string }{v.Type, source}
 			}
 		}
+		addFile := func(target, source string) {
+			plannedMounts[target] = struct{ Kind, Source string }{"bind", source}
+		}
+		fileMounts(planned.Secrets, model.Secrets, "/run/secrets/", addFile)
+		fileMounts(planned.Configs, model.Configs, "/", addFile)
 		removedMounts, changedMounts := 0, 0
+		var declaredByImage map[string]struct{}
+		imageRead := false
 		for target, prev := range oldMounts {
 			want, ok := plannedMounts[target]
 			if !ok {
+				if anonymousVolume(prev) {
+					if !imageRead {
+						declaredByImage, imageRead = imageVolumes(ctx, h, existing.ID), true
+					}
+					if _, fromImage := declaredByImage[target]; fromImage {
+						continue
+					}
+				}
 				removedMounts++
 				continue
 			}
