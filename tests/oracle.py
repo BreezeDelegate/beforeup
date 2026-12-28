@@ -5,7 +5,7 @@ For each scenario: start a project, change it, ask BeforeUp what "up" would do,
 run "up" for real, and look at which containers were replaced. BeforeUp must then
 say that nothing is left to do. Uses throwaway projects named bu-oracle-*.
 """
-import argparse, json, os, re, shutil, subprocess, sys, tempfile, threading, time
+import argparse, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -97,6 +97,21 @@ S = [
     ("build, not built", None, project({"app": "{build: ., " + FAST + "}"}), {"app": "create"}, ["built first"], {"files": [{}, {"Dockerfile": "FROM alpine:3.22\nCMD [\"sleep\",\"900\"]\n"}]}),
     ("build, unchanged", project({"app": "{build: ., " + FAST + "}"}), project({"app": "{build: ., " + FAST + "}"}), {"app": "unchanged"}, [], {"files": [{"Dockerfile": "FROM alpine:3.22\nCMD [\"sleep\",\"900\"]\n"}, {}]}),
     ("build, rebuilt by hand", project({"app": "{build: ., " + FAST + "}"}), project({"app": "{build: ., " + FAST + "}"}), {"app": "recreate"}, ["a different"], {"files": [{"Dockerfile": "FROM alpine:3.22\nCMD [\"sleep\",\"900\"]\n"}, {"Dockerfile": "FROM alpine:3.22\nRUN echo x > /x\nCMD [\"sleep\",\"900\"]\n"}], "between": ["build"]}),
+]
+
+# Projects that cannot start: BeforeUp must report the blocker, and "up" must fail.
+OTHER = project({"other": svc("ports: ['127.0.0.1:@1:80'], container_name: '@name', ")})
+P = "ports: ['127.0.0.1:@1:80'], "
+DESKTOP = "Docker Desktop" in subprocess.run(["docker", "info", "-f", "{{.OperatingSystem}}"], stdout=subprocess.PIPE, text=True).stdout
+F = [
+    ("port of another project", one(P), "PORT_USED_BY_OTHER", {"other": OTHER}),
+    ("port of a program", one(P), "PORT_IN_USE", {"listen": True}),
+    ("port used twice", project({"app": svc(P), "b": svc(P)}), "PORT_COLLISION", {}),
+    ("port held by a removed service", one(P), "PORT_HELD_BY_ORPHAN", {"before": project({"old": svc(P)})}),
+    ("external network", one("networks: [n], ") + "networks: {n: {external: true, name: bu-oracle-nope}}\n", "EXTERNAL_NETWORK_MISSING", {}),
+    ("external volume", one("volumes: ['vx:/d'], ") + "volumes: {vx: {external: true, name: bu-oracle-nope}}\n", "EXTERNAL_VOLUME_MISSING", {}),
+    ("container name", one("container_name: '@name', "), "CONTAINER_NAME_TAKEN", {"other": OTHER}),
+    ("missing file", one("volumes: [{type: bind, source: ./nope, target: /d, bind: {create_host_path: false}}], "), "BIND_MISSING", {}),
 ]
 
 port_lock, port = threading.Lock(), [21000 + os.getpid() % 400 * 20]
@@ -232,6 +247,47 @@ def play(index, item):
     return title, problems
 
 
+def fail(index, item):
+    title, yaml, expected, opt = item
+    # Docker Desktop creates the missing folder whatever the file says.
+    works = DESKTOP and expected == "BIND_MISSING"
+    name = f"{TAG}-f{index}"
+    folder = Path(tempfile.mkdtemp(prefix=name + "-"))
+    (folder / "other").mkdir()
+    number, problems, server = next_port(), [], None
+
+    def write(where, project_name, text):
+        (where / "compose.yaml").write_text(f"name: {project_name}\n" + text.replace("@1", str(number)).replace("@name", name))
+
+    try:
+        if "other" in opt:
+            write(folder / "other", name + "o", opt["other"])
+            docker("compose", "up", "-d", cwd=folder / "other")
+        if "before" in opt:
+            write(folder, name, opt["before"])
+            docker("compose", "up", "-d", cwd=folder)
+        if opt.get("listen"):
+            server = socket.create_server(("127.0.0.1", number))
+        write(folder, name, yaml)
+        code, raw = beforeup(folder, "--format", "json")
+        found = [f["id"] for f in json.loads(raw)["findings"] if f["level"] == "blocker"]
+        if found != ([] if works else [expected]) or code != (0 if works else 1):
+            problems.append(f"PREDICTION: expected {expected}, got {found}, exit code {code}\n{raw}")
+        up = subprocess.run(["docker", "compose", "up", "-d"], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if (up.returncode == 0) != works:
+            problems.append(f"up ended with {up.returncode}")
+    except Exception as e:
+        problems.append(f"{type(e).__name__}: {e}")
+    finally:
+        if server:
+            server.close()
+        if not args.keep:
+            docker("compose", "down", "-v", "--remove-orphans", cwd=folder, check=False)
+            docker("compose", "down", "-v", cwd=folder / "other", check=False)
+        shutil.rmtree(folder, ignore_errors=True)
+    return "blocker: " + title, problems
+
+
 def images():
     for tag, extra in (("img:1", "RUN echo 1 > /v"), ("img:2", "RUN echo 2 > /v"), ("vol:1", "VOLUME /data")):
         p = subprocess.run(["docker", "build", "-q", "-t", f"bu-oracle/{tag}", "-"], input=f"FROM alpine:3.22\n{extra}\n", text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -245,7 +301,8 @@ images()
 part, parts = map(int, args.part.split("/"))
 chosen = [(i, s) for i, s in enumerate(S) if args.only in s[0] and i % parts == part - 1]
 with ThreadPoolExecutor(args.jobs) as pool:
-    results = list(pool.map(lambda x: play(*x), chosen))
+    failing = pool.map(lambda x: fail(*x), [(i, f) for i, f in enumerate(F) if args.only in "blocker: " + f[0] and i % parts == part - 1])
+    results = list(pool.map(lambda x: play(*x), chosen)) + list(failing)
 bad = [r for r in results if r[1]]
 for title, problems in bad:
     print(f"FAIL {title}")

@@ -213,6 +213,7 @@ func plan(parent context.Context, o Options, h Host, hostOS string) (Report, err
 		otherProject(ctx, o, h, m, &r)
 	}
 	resourceChecks(ctx, h, m, &r)
+	e.compose = version
 	if len(selected) > 0 {
 		hostChecks(ctx, o, h, m, e, hostOS, selected, &r)
 	}

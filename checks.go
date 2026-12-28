@@ -22,6 +22,7 @@ type engine struct {
 	desktop   bool
 	rootless  bool
 	root      string
+	compose   int // version of Docker Compose
 }
 
 func localDocker(ctx context.Context, h Host) bool {
@@ -86,6 +87,7 @@ func check(parent context.Context, o Options, h Host, hostOS string) (Report, er
 	if err != nil {
 		return r, nil
 	}
+	e.compose = composeVersion(ctx, h)
 	resourceChecks(ctx, h, m, &r)
 	hostChecks(ctx, o, h, m, e, hostOS, nil, &r)
 	return r, nil
@@ -293,7 +295,7 @@ func folderChecks(h Host, m model, e engine, hostOS string, selected map[string]
 			switch {
 			case err == nil:
 				rootlessBind = rootlessBind || e.rootless
-			case os.IsNotExist(err) && v.Bind.CreateHostPath != nil && !*v.Bind.CreateHostPath:
+			case os.IsNotExist(err) && !e.desktop && v.refusesMissing(e.compose):
 				r.add("BIND_MISSING", "blocker", name, "The file or folder mounted on "+v.Target+" does not exist.", "Create it, or fix the path.")
 			case os.IsNotExist(err):
 				r.add("BIND_MISSING", "warning", name, "The file or folder mounted on "+v.Target+" does not exist.", "Docker will create an empty folder there. If you expected a file or existing data, fix the path first.")

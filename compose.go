@@ -54,9 +54,21 @@ type volumeConfig struct {
 	Source   string `json:"source"`
 	Target   string `json:"target"`
 	ReadOnly bool   `json:"read_only"`
-	Bind     struct {
+	Bind     *struct {
 		CreateHostPath *bool `json:"create_host_path"`
 	} `json:"bind"`
+}
+
+// refusesMissing reports whether "up" fails when the source does not exist.
+// Compose 5 prints create_host_path when it is false, Compose 2 when it is true.
+func (v volumeConfig) refusesMissing(compose int) bool {
+	if v.Bind == nil {
+		return false
+	}
+	if v.Bind.CreateHostPath != nil {
+		return !*v.Bind.CreateHostPath
+	}
+	return compose < 50000
 }
 
 // A secret or config granted to a service.

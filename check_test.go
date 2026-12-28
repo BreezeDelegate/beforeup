@@ -82,8 +82,18 @@ func TestMissingFolders(t *testing.T) {
 	if got := find(checkOf(t, bind(`"create_host_path":false`), "linux"), "BIND_MISSING"); got.Level != "blocker" || strings.Contains(got.Message, "SECRET") {
 		t.Fatalf("%+v", got)
 	}
+	// Compose 2 leaves the option out when it is false; Docker Desktop ignores it.
+	f := bind("")
+	f.version = "2.40.3"
+	if find(checkOf(t, f, "linux"), "BIND_MISSING").Level != "blocker" {
+		t.Fatal("Compose 2 would refuse this folder")
+	}
+	f.info = `{"OSType":"linux","OperatingSystem":"Docker Desktop"}`
+	if find(checkOf(t, f, "linux"), "BIND_MISSING").Level != "warning" {
+		t.Fatal("Docker Desktop creates this folder")
+	}
 	// /var/run/docker.sock exists in the Docker VM, not on Windows.
-	f := one(`,"volumes":[{"type":"bind","source":"/var/run/docker.sock","target":"/s"}]`)
+	f = one(`,"volumes":[{"type":"bind","source":"/var/run/docker.sock","target":"/s"}]`)
 	f.missing = map[string]bool{"/var/run/docker.sock": true}
 	if hasID(checkOf(t, f, "windows"), "BIND_MISSING") {
 		t.Fatal("a path of the Docker VM was looked up on Windows")
