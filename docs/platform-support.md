@@ -12,7 +12,7 @@ BeforeUp v0.4.5-preview.1 was tested as a native Windows amd64 executable with D
 
 The Windows preview deliberately skips workstation socket, bind-source and Docker VM disk checks. Windows-container Engine mode and ARM64 Windows remain unverified. See [preview installation](windows-preview.md) and [verification details](windows-qa-handoff.md). The prior v0.4.5-preview.1 Windows build was a standalone prerelease; v0.4.6 consolidates an experimental Windows artifact with the Linux release.
 
-## Linux/amd64 executable smoke tests — 29 October 2026
+## Linux/amd64 executable smoke tests: 29 October 2026
 
 The static BeforeUp executable was mounted read-only and run with `beforeup version` inside network-disabled, read-only OCI containers. No Docker socket was exposed to those containers.
 
@@ -31,7 +31,7 @@ All ten image tests passed `beforeup version`. No Docker Engine integration was 
 
 Reproduce the smoke tests on a Linux/amd64 machine with Docker access using `sh tests/distro-smoke.sh ./beforeup`. This optional test downloads missing base images and leaves them cached. The results check Linux ABI/static binary portability on ten base images. They do **not** establish full support for ten distributions. Docker CLI, Compose v2, `ss`, security confinement, rootless daemon permissions and host networking require separate integration tests.
 
-## Compose runtime guard regression — 2 November 2026
+## Compose runtime guard regression: 2 November 2026
 
 For BeforeUp 0.4.4, the `RESTART_POLICY_OVERRIDDEN`, `RESTART_POLICY_INVALID` and `PRE_START_REPLICA_UNSUPPORTED` findings were independently reproduced on the maintainer Debian 13 amd64 host, rootful Docker Engine 29.8.1, using official Compose binaries 5.5.0, 5.5.1, 5.6.0 and 5.6.1. Valid restart policies and ordinary pre-start hooks were also checked. Other Compose client versions are deliberately not classified. These observations do not qualify other distributions, kernel security modes, Docker Desktop, or ARM64 Engine behavior.
 

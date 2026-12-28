@@ -174,15 +174,6 @@ func TestComposeWithNoActiveProfilesIsNotAnError(t *testing.T) {
 		t.Fatalf("profile-only project should not fail validation: %+v / %v", r, e)
 	}
 }
-
-func TestWildcardComposeProfileActivatesServices(t *testing.T) {
-	if !profileEnabled([]string{"debug"}, []string{"*"}, "") {
-		t.Fatal("wildcard must enable profile")
-	}
-	if !profileEnabled([]string{"debug"}, nil, "*") {
-		t.Fatal("wildcard from COMPOSE_PROFILES must enable profile")
-	}
-}
 func TestOwnPortOnDifferentHostAddressIsAChange(t *testing.T) {
 	h := fakeHost(`{"name":"demo","services":{"api":{"ports":[{"published":"8080","host_ip":"127.0.0.1","protocol":"tcp"}]}}}`)
 	old := h.Run

@@ -33,7 +33,7 @@ func TestSecurityWarningsCategoriesAndRedaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := Report{}
-	securityWarnings(m, nil, "", &r)
+	securityWarnings(m, &r)
 	want := []string{
 		"SECURITY_PRIVILEGED",
 		"SECURITY_CAPABILITIES",
@@ -82,41 +82,24 @@ func TestSecurityWarningsIgnoreCommonConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := Report{}
-	securityWarnings(m, nil, "", &r)
+	securityWarnings(m, &r)
 	if len(r.Findings) != 0 {
 		t.Fatalf("normal configuration must not trigger warnings: %+v", r.Findings)
 	}
 }
 
-func TestSecurityWarningsRespectProfilesAndOrder(t *testing.T) {
+func TestSecurityWarningsOrder(t *testing.T) {
 	m := model{Services: map[string]service{
-		"zeta":  {Privileged: true, Profiles: []string{"debug"}},
-		"beta":  {Privileged: true},
-		"alpha": {Privileged: true},
+		"zeta": {Privileged: true}, "beta": {Privileged: true}, "alpha": {Privileged: true},
 	}}
-	tests := []struct {
-		name     string
-		selected []string
-		fromEnv  string
-		want     []string
-	}{
-		{"default", nil, "", []string{"alpha", "beta"}},
-		{"explicit", []string{"debug"}, "", []string{"alpha", "beta", "zeta"}},
-		{"environment", nil, "debug", []string{"alpha", "beta", "zeta"}},
-		{"wildcard", []string{"*"}, "", []string{"alpha", "beta", "zeta"}},
+	var r Report
+	securityWarnings(m, &r)
+	var got []string
+	for _, f := range r.Findings {
+		got = append(got, f.Service)
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			var r Report
-			securityWarnings(m, tc.selected, tc.fromEnv, &r)
-			var got []string
-			for _, f := range r.Findings {
-				got = append(got, f.Service)
-			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("services = %v, want %v", got, tc.want)
-			}
-		})
+	if want := []string{"alpha", "beta", "zeta"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("services = %v, want %v", got, want)
 	}
 }
 

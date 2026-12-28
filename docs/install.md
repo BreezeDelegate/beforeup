@@ -1,6 +1,6 @@
 # Installation
 
-BeforeUp is a small command-line tool with no account, daemon, telemetry or automatic server configuration. The stable v0.4.4 distribution targets Linux; a separate [experimental Windows Docker Desktop preview](windows-preview.md) is available for Linux-container Engines only.
+BeforeUp is a small command-line tool with no account, daemon, telemetry or automatic server configuration. The stable v0.4.6 distribution targets Linux; a separate [experimental Windows Docker Desktop preview](windows-preview.md) is available for Linux-container Engines only.
 
 ## Downloaded executable
 
@@ -11,7 +11,7 @@ Choose the Linux `amd64` or `arm64` archive in [Releases](https://github.com/Bre
 From the release assets, download the `.deb` matching your CPU architecture, then install that local file:
 
 ```sh
-sudo apt install ./beforeup_0.4.4_amd64.deb
+sudo apt install ./beforeup_0.4.6_amd64.deb
 beforeup version
 beforeup check -f compose.yaml
 beforeup compare -f compose.yaml

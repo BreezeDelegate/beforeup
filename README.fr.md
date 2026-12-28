@@ -1,98 +1,101 @@
 <img src="assets/readme-banner.webp" alt="BeforeUp : contrôles Docker Compose avant déploiement" width="100%">
 
 <p align="center">
-  <a href="https://github.com/BreezeDelegate/beforeup/releases"><img alt="GitHub release file downloads" src="https://img.shields.io/github/downloads/BreezeDelegate/beforeup/total?label=release%20file%20downloads" /></a>
-  <a href="https://github.com/BreezeDelegate/beforeup/releases/latest"><img alt="Latest stable release" src="https://img.shields.io/github/v/release/BreezeDelegate/beforeup?label=stable%20release" /></a>
-  <img alt="MIT license" src="https://img.shields.io/github/license/BreezeDelegate/beforeup" />
+  <a href="https://github.com/BreezeDelegate/beforeup/releases/latest"><img alt="Dernière version stable" src="https://img.shields.io/github/v/release/BreezeDelegate/beforeup?label=stable%20release" /></a>
+  <img alt="Licence MIT" src="https://img.shields.io/github/license/BreezeDelegate/beforeup" />
 </p>
 
-*Le total des téléchargements compte les fichiers de release demandés, y compris les préversions, sommes de contrôle et vérifications du mainteneur. Il ne représente ni des utilisateurs uniques ni des installations.*
+[English](README.md)
 
-**Voyez ce que votre prochain déploiement Docker Compose modifierait avant de remplacer les conteneurs actifs.**
+`docker compose config` vous dit qu'un fichier Compose est valide. Il ne vous dit pas qu'un port est déjà pris, qu'un dossier monté est absent, ou que votre prochain `up` va changer un volume. BeforeUp le fait, avant le déploiement.
 
-`docker compose config` peut valider un fichier sans le comparer aux conteneurs déjà en fonctionnement. BeforeUp propose deux commandes en lecture seule. Les contrôles locaux nécessitent un **hôte Linux avec Docker Engine natif** :
+C'est un petit outil en ligne de commande, avec deux commandes. Les deux se contentent de lire : elles ne démarrent, n'arrêtent, ne téléchargent, ne construisent et ne modifient rien.
 
-- **`beforeup compare -f compose.yaml`** compare la configuration proposée avec les conteneurs actifs du même projet Compose. Il signale certaines modifications des ports publiés, des montages de données, des variables d’environnement déclarées et des références d’images. Il peut aussi comparer les identifiants d’images locales quand le tag reste identique.
-- **`beforeup check -f compose.yaml`** examine des conditions de l’hôte que la validation Compose ne suffit pas à établir : ports occupés, sources de montages ou dossiers de construction absents, accès au moteur Docker et espace disque disponible. Les deux commandes signalent aussi certains réglages Compose présentant des risques de sécurité.
+- `beforeup check` regarde la machine : ports occupés, dossiers absents, accès à Docker, espace disque, et réglages risqués comme le mode privilégié.
+- `beforeup compare` fait la même chose, puis compare votre fichier aux conteneurs déjà en marche : ports, montages, environnement et images.
 
-```sh
-beforeup compare -f compose.yaml
-beforeup check -f compose.yaml
+## Exemple
+
+Le site tourne. J'ai changé un port, un dossier et une variable dans son fichier Compose :
+
+```text
+$ beforeup compare -f compose.yaml
+BeforeUp / shop
+
+PASS    COMPOSE         Docker Compose configuration is valid.
+WARNING ENV_CHANGED     1 declared environment setting(s) differ from the running container.
+        Service: web
+WARNING PORT_ADDED      Proposed published port is not used by the running service: 127.0.0.1:18081/tcp
+        Service: web
+WARNING MOUNT_SOURCE_CHANGED 1 proposed data mount source(s) differ from the running service.
+        Service: web
 ```
 
-BeforeUp n’exécute pas `up`, `down`, `pull` ou `build` et ne modifie aucun conteneur. Un rapport sans anomalie **ne garantit pas** un déploiement réussi ni sans risque. La comparaison est partielle et nécessite l’accès aux conteneurs actifs concernés.
+*Extrait : le vrai rapport donne aussi un conseil pour chaque avertissement. Les messages de l'outil sont en anglais.*
 
-## Démonstration : Compose valide le fichier, mais un port est occupé
+Voici `check` sur un fichier que Compose accepte, avec un port occupé et un dossier absent ([MP4](assets/demo-preflight.mp4)) :
 
-![Démonstration animée de 18 secondes : la configuration Docker Compose est valide, puis BeforeUp signale un port occupé et une source de montage absente](assets/demo-preflight.gif)
-
-*Reconstitution animée de résultats observés sur un projet Compose Linux isolé. Elle illustre `check`, pas `compare`. Un port occupé constitue un avertissement, pas la preuve d’un échec du déploiement.* [Voir le MP4](assets/demo-preflight.mp4) | [Aperçu statique](assets/demo-preflight.png)
+![Terminal : Docker Compose accepte le fichier, puis BeforeUp signale un port occupé et un dossier absent](assets/demo-preflight.gif)
 
 ## Installation
 
-Prérequis : Linux, CLI Docker avec Compose v2 et `ss` (paquet `iproute2`). Pour Debian/Ubuntu amd64, télécharger `beforeup_0.4.6_amd64.deb` depuis la [release v0.4.6](https://github.com/BreezeDelegate/beforeup/releases/tag/v0.4.6), vérifier son SHA-256 avec `SHA256SUMS`, puis :
+Il faut Linux, Docker avec Compose v2, et `ss` (paquet `iproute2`).
+
+**Debian ou Ubuntu, amd64.** Téléchargez `beforeup_0.4.6_amd64.deb` et `SHA256SUMS` depuis la [version v0.4.6](https://github.com/BreezeDelegate/beforeup/releases/tag/v0.4.6), puis :
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
 sudo apt install ./beforeup_0.4.6_amd64.deb
-beforeup check -f compose.yaml
 ```
 
-Les archives exécutables Linux amd64/arm64 sont aussi disponibles dans les [releases](https://github.com/BreezeDelegate/beforeup/releases). Pour compiler depuis les sources, il faut Go 1.24 ou plus :
+**Autres systèmes Linux.** La même page propose des archives `amd64` et `arm64`. Avec Go 1.24 ou plus récent, vous pouvez aussi le compiler :
 
 ```sh
 git clone https://github.com/BreezeDelegate/beforeup.git
 cd beforeup
 go build -o beforeup .
-./beforeup check -f compose.yaml
 ```
 
-Consulter le [guide d’installation](docs/install.md) et la [compatibilité vérifiée](docs/platform-support.md). Une [archive Windows amd64 expérimentale](docs/windows-preview.md) est incluse dans v0.4.6 pour Docker Desktop en mode conteneurs Linux. Les contrôles natifs de l’hôte Windows et les conteneurs Windows restent hors périmètre.
+**Windows.** Une [version expérimentale](docs/windows-preview.md) existe pour Docker Desktop avec des conteneurs Linux. Elle ne contrôle ni les ports, ni les dossiers, ni le disque de la machine.
+
+En savoir plus (en anglais) : [installation](docs/install.md), [systèmes testés](docs/platform-support.md).
+
+## Utilisation
+
+Lancez-le dans le dossier de votre projet Compose :
 
 ```sh
 beforeup check
-beforeup check -f compose.yaml --format json
-beforeup check -f compose.yaml --profile debug --env-file staging.env
-beforeup compare -f compose.yaml
-beforeup compare -f compose.yaml --strict --format json
+beforeup compare
+beforeup check -f compose.yaml -f override.yaml --env-file staging.env --profile debug
+beforeup compare --strict --format json
 ```
 
-Les options `-f`, `--profile` et `--env-file` peuvent être répétées.
+`-f`, `--env-file` et `--profile` fonctionnent comme dans Docker Compose et peuvent être répétés. BeforeUp avertit sous 2 Gio d'espace libre ; changez ce seuil avec `--min-free-gib N`, ou mettez `0` pour le désactiver.
 
-## Comparer avec une installation en cours
+Un **blocage** (`BLOCKER`) empêchera le déploiement. Un **avertissement** (`WARNING`) mérite un coup d'œil, mais peut être normal. La [liste des diagnostics](docs/findings.md) (en anglais) les explique un par un.
 
-`beforeup compare -f compose.yaml` examine les conteneurs **encore actifs** du même projet. Il signale les ports ajoutés ou retirés, les changements de montages, ainsi que les différences de valeurs d’environnement et de références d’images par rapport aux conteneurs actifs, sans exposer les valeurs sensibles.
+| Code de sortie | Signification |
+| --- | --- |
+| `0` | Aucun blocage. Il peut y avoir des avertissements. |
+| `1` | Au moins un blocage, ou un avertissement avec `--strict`. |
+| `2` | Le projet n'a pas pu être lu, ou la commande est incorrecte. |
 
-La comparaison reste partielle : elle vérifie les références d'images et les variables déclarées, mais ne prédit pas le comportement de l'application. Si les conteneurs ne sont pas accessibles, elle ne prétend pas disposer d'une référence. Lorsqu'un service comporte plusieurs répliques, BeforeUp le signale et continue d'analyser les autres services. Rien n'est redémarré ou modifié.
+Pour un déploiement automatisé, voir le [guide CI](docs/ci.md) (en anglais).
 
-## Ce qui est vérifié
+## Limites
 
-- La configuration est-elle interprétable par Docker Compose ?
-- Le compte utilisé peut-il communiquer avec Docker Engine ?
-- Un port publié TCP ou UDP est-il déjà occupé ou déclaré deux fois par des services distincts ?
-- Un chemin utilisé comme volume local est-il absent ?
-- Un répertoire local utilisé comme contexte de construction (`build.context`) est-il absent ?
-- Le stockage de Docker est-il sous un seuil d'espace libre ?
-- Un service actif demande-t-il un mode privilégié, des capacités Linux sensibles, un confinement désactivé, un montage du socket Docker ou le partage des namespaces réseau, PID ou IPC de l'hôte ?
+- Un rapport sans anomalie ne garantit pas un déploiement réussi. BeforeUp ne peut pas savoir si une image se téléchargera ni si votre application fonctionnera.
+- `compare` ne voit que les conteneurs en marche. Il ne regarde ni les commandes, ni les réseaux, ni les images distantes, et laisse de côté les services à plusieurs répliques.
+- Les plages de ports ne sont pas contrôlées.
+- Avec un Docker distant ou Docker Desktop, les ports, les dossiers et le disque de la machine ne sont pas contrôlés.
+- Docker rootless, SELinux et IPv6 ne sont testés qu'en partie.
+- Les avertissements de sécurité signalent des réglages à relire. BeforeUp n'est pas un scanner de vulnérabilités.
 
-Ces vérifications de sécurité sont statiques : elles examinent le modèle résolu par Docker Compose, y compris lorsque le moteur est distant ou que Docker Desktop empêche les contrôles locaux. Elles s'appliquent à `check` et `compare`, uniquement aux services sélectionnés par les profils actifs. Les diagnostics `SECURITY_PRIVILEGED`, `SECURITY_CAPABILITIES`, `SECURITY_CONFINEMENT`, `SECURITY_DOCKER_SOCKET`, `SECURITY_HOST_NETWORK`, `SECURITY_HOST_PID` et `SECURITY_HOST_IPC` restent des avertissements, même avec `--strict`. Le montage `docker.sock` est identifié à partir du nom de la source, sans certitude qu'un socket actif existe réellement.
+Les rapports ne contiennent jamais les valeurs d'environnement ni les chemins de vos dossiers montés. Les détails sont dans les [notes de sécurité](SECURITY.md) (en anglais).
 
-Les ports déjà publiés par le même service sont reconnus. Un autre projet Docker utilisant le port demandé est signalé séparément. Une collision potentielle entre IPv4 et IPv6 reste un avertissement : le comportement dépend du réseau hôte. Cette situation ne bloque pas forcément le démarrage : il faut d'abord vérifier à quel service appartient le port. De même, certains montages autorisent Docker à créer automatiquement un dossier absent. Ces cas sont signalés comme des avertissements.
+## Aide et contributions
 
-Avec Docker rootless, la présence d'un dossier ne garantit pas l'accès depuis le conteneur. Les ports inférieurs à 1024 sont signalés prudemment, car des réglages système peuvent les autoriser. Docker Desktop Linux utilise une VM : les contrôles de sockets, dossiers et disque de l'hôte local sont alors ignorés.
+Les [problèmes courants de Docker Compose](docs/common-issues.md) (en anglais) montrent des cas réels, y compris ceux que Docker résout déjà seul. Si BeforeUp vous donne un mauvais avertissement, [ouvrez un ticket](https://github.com/BreezeDelegate/beforeup/issues) avec un petit exemple, sans mot de passe ni donnée privée. Voir aussi [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Trois avertissements prudents existent uniquement pour les versions **Docker Compose 5.5.0, 5.5.1, 5.6.0 et 5.6.1** vérifiées avec Engine 29.8.1 sur Debian 13 : `RESTART_POLICY_OVERRIDDEN` (une politique de redémarrage déclarée peut être silencieusement ignorée), `RESTART_POLICY_INVALID` (une valeur positive de `max_attempts` sans `condition: on-failure` peut faire échouer la création) et `PRE_START_REPLICA_UNSUPPORTED` (`pre_start.per_replica: true` est accepté à la validation puis refusé au démarrage). Ce sont des avertissements, pas des blocages certifiés. Les autres versions de Compose ne sont pas classées sans tests indépendants, et l'absence d'avertissement ne prouve pas leur compatibilité. Retirer `per_replica` change la sémantique d'initialisation.
-
-Le seuil disque vaut 2 Gio par défaut ; `--min-free-gib 0` désactive ce contrôle.
-
-Le code de sortie est `0` sans blocage confirmé, `1` en présence d'un blocage, ou `2` si l'analyse n'a pas pu être menée. Avec `--strict`, un avertissement suffit à renvoyer `1`, sans le transformer artificiellement en blocage dans le rapport.
-
-## Limites et confidentialité
-
-BeforeUp n'exécute pas `docker compose up`, ne crée pas de répertoires et ne supprime rien. Il ne promet pas qu'une application sera en bonne santé après démarrage, qu'une image sera téléchargeable ou que sa configuration est exempte de vulnérabilités. L'outil n'affiche pas les chemins sources résolus des montages, les valeurs de configuration ni les erreurs brutes de Compose, car elles peuvent contenir des données sensibles.
-
-Pour un moteur Docker distant ou une VM Docker Desktop, les contrôles locaux non fiables sont ignorés. Les tests Docker rootless, SELinux et IPv6 restent partiels : consulte la [matrice de compatibilité](docs/platform-support.md).
-
-[Exemple CI/CD sur l'hôte Linux (anglais)](docs/ci.md) · [Cas d’usage fréquents (anglais)](docs/common-issues.md) · [Documentation principale en anglais](README.md) · [Sécurité](SECURITY.md) · [Contribuer](CONTRIBUTING.md) · [Validation](docs/validation.md)
-
-Licence MIT. [LICENSE](LICENSE). Projet de [BreezeDelegate](https://github.com/BreezeDelegate) ; activités professionnelles sur [vitrine.bar](https://vitrine.bar/).
+[Licence MIT](LICENSE). Réalisé par [BreezeDelegate](https://github.com/BreezeDelegate) ; activité professionnelle sur [vitrine.bar](https://vitrine.bar/).

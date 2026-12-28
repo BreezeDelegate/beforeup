@@ -34,13 +34,13 @@ func inspectWindowsDesktop(ctx context.Context, o Options, h Host, m model, r *R
 	}
 	r.add("DAEMON", "pass", "", "Docker Desktop Linux Engine is reachable.", "")
 	r.add("DESKTOP_VM", "warning", "", "Docker Desktop uses a Linux VM; Windows host port, bind path and disk checks were skipped.", "Inspect host-side conditions in the Docker VM separately. A clean comparison is not a deployment guarantee.")
-	inspectWindowsDeclaredPorts(o, h, m, r)
+	inspectWindowsDeclaredPorts(m, r)
 	if o.Compare {
-		comparison(ctx, h, m, o.Profiles, h.Getenv("COMPOSE_PROFILES"), r)
+		comparison(ctx, h, m, r)
 	}
 }
 
-func inspectWindowsDeclaredPorts(o Options, h Host, m model, r *Report) {
+func inspectWindowsDeclaredPorts(m model, r *Report) {
 	services := make([]string, 0, len(m.Services))
 	for name := range m.Services {
 		services = append(services, name)
@@ -55,16 +55,13 @@ func inspectWindowsDeclaredPorts(o Options, h Host, m model, r *Report) {
 	var claims []claim
 	for _, name := range services {
 		svc := m.Services[name]
-		if !profileEnabled(svc.Profiles, o.Profiles, h.Getenv("COMPOSE_PROFILES")) {
-			continue
-		}
 		for _, p := range svc.Ports {
-			if p.Published == "" {
+			if randomPort(p.Published) {
 				continue
 			}
 			n, err := strconv.Atoi(p.Published)
 			if err != nil || n < 1 || n > 65535 {
-				r.add("PORT_RANGE", "warning", name, "Published port is not a single numeric port.", "Review host port ranges manually.")
+				r.add("PORT_RANGE", "warning", name, portRangeMessage, portRangeAdvice)
 				continue
 			}
 			protocol := strings.ToLower(p.Protocol)

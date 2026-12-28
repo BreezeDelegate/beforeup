@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -93,8 +94,22 @@ func run(ctx context.Context, command string, args ...string) ([]byte, error) {
 	var output boundedOutput
 	cmd.Stdout = &output
 	cmd.Stderr = io.Discard
+	// The Compose plugin is a child of docker and can keep its output open after
+	// docker itself is killed. Without this, the time limit is not enforced.
+	cmd.WaitDelay = time.Second
 	err := cmd.Run()
 	return output.data, err
+}
+
+// A secret or config granted to a service.
+type fileGrant struct {
+	Source string `json:"source"`
+	Target string `json:"target"`
+}
+
+// Only file-based secrets and configs are bind-mounted by Compose.
+type fileObject struct {
+	File string `json:"file"`
 }
 
 type service struct {
@@ -120,7 +135,8 @@ type service struct {
 	PID         string             `json:"pid"`
 	IPC         string             `json:"ipc"`
 	Environment map[string]*string `json:"environment"`
-	Profiles    []string           `json:"profiles"`
+	Secrets     []fileGrant        `json:"secrets"`
+	Configs     []fileGrant        `json:"configs"`
 	Ports       []struct {
 		Published string `json:"published"`
 		HostIP    string `json:"host_ip"`
@@ -141,16 +157,15 @@ type model struct {
 	Volumes  map[string]struct {
 		Name string `json:"name"`
 	} `json:"volumes"`
+	Secrets map[string]fileObject `json:"secrets"`
+	Configs map[string]fileObject `json:"configs"`
 }
 
 // Runtime compatibility diagnostics are limited to Compose versions reproduced
 // against a disposable real Engine. A valid config alone is not a startup proof.
-func runtimeComposeWarnings(ctx context.Context, h Host, m model, o Options, r *Report) {
+func runtimeComposeWarnings(ctx context.Context, h Host, m model, r *Report) {
 	candidates := make([]string, 0)
 	for name, svc := range m.Services {
-		if !profileEnabled(svc.Profiles, o.Profiles, h.Getenv("COMPOSE_PROFILES")) {
-			continue
-		}
 		policy := svc.Deploy.RestartPolicy
 		restartRisk := policy != nil && policy.Condition == "" && (svc.Restart == "always" || svc.Restart == "unless-stopped" || strings.HasPrefix(svc.Restart, "on-failure"))
 		invalidRetries := policy != nil && policy.MaxAttempts != nil && *policy.MaxAttempts > 0 && policy.Condition != "on-failure"
@@ -237,12 +252,18 @@ func parseSockets(raw []byte) []socket {
 		if e != nil || n < 1 || n > 65535 {
 			continue
 		}
-		out = append(out, socket{strings.Trim(addr[:p], "[]"), n})
+		// ss appends the interface to some addresses, as in 127.0.0.53%lo.
+		ip, _, _ := strings.Cut(addr[:p], "%")
+		out = append(out, socket{strings.Trim(ip, "[]"), n})
 	}
 	return out
 }
 func overlapping(a, b string) bool {
 	any := func(s string) bool { return s == "" || s == "*" || s == "0.0.0.0" || s == "::" }
+	// 0.0.0.0 covers IPv4 only, so a single IPv6 address never overlaps it.
+	if a == "0.0.0.0" && !any(b) && portFamily(b) == 6 || b == "0.0.0.0" && !any(a) && portFamily(a) == 6 {
+		return false
+	}
 	if any(a) || any(b) {
 		return true
 	}
@@ -290,6 +311,11 @@ func occupied(port int, ip string, items []socket) bool {
 	}
 	return false
 }
+
+// remoteBuildContext follows the prefixes Compose accepts for remote contexts.
+func remoteBuildContext(s string) bool {
+	return strings.Contains(s, "://") || strings.HasPrefix(s, "git@") || strings.HasPrefix(s, "github.com/")
+}
 func inspect(parent context.Context, o Options, h Host) (Report, error) {
 	return inspectForOS(parent, o, h, runtime.GOOS)
 }
@@ -300,13 +326,23 @@ func inspectForOS(parent context.Context, o Options, h Host, hostOS string) (Rep
 	defer cancel()
 	raw, e := h.Run(ctx, "docker", o.args()...)
 	if e != nil {
-		r.add("COMPOSE", "blocker", "", "Docker Compose could not resolve the configuration.", "Run docker compose config locally to see the detailed error.")
+		switch {
+		case errors.Is(e, exec.ErrNotFound):
+			r.add("COMPOSE", "blocker", "", "The docker command was not found.", "Install the Docker CLI with Compose v2, or check your PATH.")
+		case ctx.Err() != nil:
+			r.add("COMPOSE", "blocker", "", "Docker Compose did not answer in time.", "Run docker compose config locally to see what is slow.")
+		default:
+			r.add("COMPOSE", "blocker", "", "Docker Compose could not resolve the configuration.", "Run docker compose config locally to see the detailed error.")
+		}
 		return r, errors.New("compose validation failed")
 	}
 	if len(raw) > 8<<20 {
 		r.add("COMPOSE", "blocker", "", "Resolved configuration exceeds the 8 MiB safety limit.", "Simplify the Compose model.")
 		return r, errors.New("compose model too large")
 	}
+	// config escapes every literal dollar sign as "$$" so that its output can be
+	// used as a Compose file again. Undo it to get the values containers receive.
+	raw = bytes.ReplaceAll(raw, []byte("$$"), []byte("$"))
 	var m model
 	if json.Unmarshal(raw, &m) != nil || m.Name == "" {
 		r.add("COMPOSE", "blocker", "", "Compose returned no usable services.", "Inspect docker compose config.")
@@ -314,7 +350,7 @@ func inspectForOS(parent context.Context, o Options, h Host, hostOS string) (Rep
 	}
 	r.Project = m.Name
 	r.add("COMPOSE", "pass", "", "Docker Compose configuration is valid.", "")
-	securityWarnings(m, o.Profiles, h.Getenv("COMPOSE_PROFILES"), &r)
+	securityWarnings(m, &r)
 	if len(m.Services) == 0 {
 		r.add("NO_ACTIVE_SERVICES", "warning", "", "Compose selected no active services.", "Enable the relevant profile or check the selected Compose files. There is nothing to start in this configuration.")
 		return r, nil
@@ -323,7 +359,7 @@ func inspectForOS(parent context.Context, o Options, h Host, hostOS string) (Rep
 		inspectWindowsDesktop(ctx, o, h, m, &r)
 		return r, nil
 	}
-	runtimeComposeWarnings(ctx, h, m, o, &r)
+	runtimeComposeWarnings(ctx, h, m, &r)
 	if !localDocker(ctx, h) {
 		r.add("CONTEXT", "warning", "", "Docker endpoint is remote or its location could not be confirmed.", "Local socket, filesystem and disk checks were skipped. Run BeforeUp on the Docker host.")
 		return r, nil
@@ -341,7 +377,7 @@ func inspectForOS(parent context.Context, o Options, h Host, hostOS string) (Rep
 		if osErr == nil && strings.Contains(strings.ToLower(string(osName)), "docker desktop") {
 			r.add("DESKTOP_VM", "warning", "", "Docker Desktop uses a VM; workstation host checks would not describe its Docker Engine.", "Docker Compose is resolved; host sockets, mounts and disk checks were skipped. Run on a native Docker Engine host for these checks.")
 			if o.Compare {
-				comparison(ctx, h, m, o.Profiles, h.Getenv("COMPOSE_PROFILES"), &r)
+				comparison(ctx, h, m, &r)
 			}
 			return r, nil
 		}
@@ -384,16 +420,13 @@ func inspectForOS(parent context.Context, o Options, h Host, hostOS string) (Rep
 	rootlessPortThreshold := -1
 	for _, name := range services {
 		svc := m.Services[name]
-		if !profileEnabled(svc.Profiles, o.Profiles, h.Getenv("COMPOSE_PROFILES")) {
-			continue
-		}
 		for _, p := range svc.Ports {
-			if p.Published == "" {
+			if randomPort(p.Published) {
 				continue
 			}
 			n, e := strconv.Atoi(p.Published)
 			if e != nil || n < 1 || n > 65535 {
-				r.add("PORT_RANGE", "warning", name, "Published port is not a single numeric port.", "Review host port ranges manually.")
+				r.add("PORT_RANGE", "warning", name, portRangeMessage, portRangeAdvice)
 				continue
 			}
 			protocol := strings.ToLower(p.Protocol)
@@ -460,8 +493,18 @@ func inspectForOS(parent context.Context, o Options, h Host, hostOS string) (Rep
 					} else if len(owners) == 1 && owners[0].Project == m.Name && owners[0].Service == name {
 						r.add("PORT_BINDING_CHANGED", "warning", name, fmt.Sprintf("The running service publishes %s port %d on a different host address.", protocol, n), "The proposed binding differs from the running container; check local and remote access before deploying.")
 					} else {
-						o := owners[0]
-						r.add("PORT_USED_BY_OTHER", "warning", name, fmt.Sprintf("Host %s port %d is published by Docker project %s, service %s.", protocol, n, o.Project, o.Service), "Check which container owns the binding before deploying; another running project may be affected.")
+						other := owners[0]
+						for _, candidate := range owners {
+							if candidate.Project != m.Name || candidate.Service != name {
+								other = candidate
+								break
+							}
+						}
+						publisher := fmt.Sprintf("Docker project %s, service %s", other.Project, other.Service)
+						if other.Project == "" {
+							publisher = "a container not managed by Compose"
+						}
+						r.add("PORT_USED_BY_OTHER", "warning", name, fmt.Sprintf("Host %s port %d is published by %s.", protocol, n, publisher), "Check which container owns the binding before deploying; another running project may be affected.")
 					}
 					attributed = true
 				}
@@ -473,7 +516,7 @@ func inspectForOS(parent context.Context, o Options, h Host, hostOS string) (Rep
 		// Compose resolves local build contexts but does not guarantee that
 		// their source directories exist. An image can sometimes be reused,
 		// so a missing context is a warning rather than a certain blocker.
-		if contextPath := svc.Build.Context; contextPath != "" && !strings.Contains(contextPath, "://") && !strings.HasPrefix(contextPath, "git@") {
+		if contextPath := svc.Build.Context; contextPath != "" && !remoteBuildContext(contextPath) {
 			if info, err := h.Stat(filepath.Clean(contextPath)); os.IsNotExist(err) {
 				r.add("BUILD_CONTEXT_MISSING", "warning", name, "A local build context directory does not exist.", "Check build.context before running docker compose up --build.")
 			} else if err != nil {
@@ -495,7 +538,7 @@ func inspectForOS(parent context.Context, o Options, h Host, hostOS string) (Rep
 				continue
 			}
 			if os.IsNotExist(err) {
-				level, advice := "warning", "Docker may create an empty directory for a short bind mount. Check that this is intended."
+				level, advice := "warning", "Docker may create an empty directory in its place. Check that this is intended, especially if a file was expected."
 				if v.Bind.CreateHostPath != nil && !*v.Bind.CreateHostPath {
 					level, advice = "blocker", "Create the required path or change the bind declaration before startup."
 				}
@@ -511,7 +554,7 @@ func inspectForOS(parent context.Context, o Options, h Host, hostOS string) (Rep
 	if rootlessBind {
 		r.add("ROOTLESS_BIND_UNVERIFIED", "warning", "", "Existing bind sources were found, but their accessibility through rootless UID/GID mappings was not verified.", "Check container user, subordinate UID/GID mappings and the target mount permissions. Host path existence alone cannot prove container write access.")
 	}
-	if tcpErr == nil && udpErr == nil && !hasID(r, "PORT_DUAL_STACK_UNCERTAIN") && !hasID(r, "PORT_IN_USE") && !hasID(r, "PORT_USED_BY_OTHER") && !hasID(r, "PORT_OWNERS_UNKNOWN") && !hasID(r, "PORT_COLLISION") && !hasID(r, "PORT_BINDING_CHANGED") {
+	if tcpErr == nil && udpErr == nil && !hasID(r, "PORT_DUAL_STACK_UNCERTAIN") && !hasID(r, "PORT_IN_USE") && !hasID(r, "PORT_USED_BY_OTHER") && !hasID(r, "PORT_OWNERS_UNKNOWN") && !hasID(r, "PORT_COLLISION") && !hasID(r, "PORT_BINDING_CHANGED") && !hasID(r, "PORT_RANGE") {
 		r.add("PORTS", "pass", "", "No unexplained published-port conflicts detected.", "")
 	}
 	if o.MinFreeGiB > 0 && daemonErr == nil {
@@ -532,7 +575,7 @@ func inspectForOS(parent context.Context, o Options, h Host, hostOS string) (Rep
 		if daemonErr != nil {
 			r.add("BASELINE_UNKNOWN", "warning", "", "Running service comparison needs Docker Engine access.", "Fix Docker access and rerun compare.")
 		} else {
-			comparison(ctx, h, m, o.Profiles, h.Getenv("COMPOSE_PROFILES"), &r)
+			comparison(ctx, h, m, &r)
 		}
 	}
 	return r, nil
@@ -546,30 +589,10 @@ func hasID(r Report, id string) bool {
 	return false
 }
 
-// A service behind a Compose profile is not started unless that profile is enabled.
-func profileEnabled(serviceProfiles, selected []string, fromEnv string) bool {
-	if len(serviceProfiles) == 0 {
-		return true
-	}
-	active := make(map[string]bool, len(selected))
-	for _, p := range selected {
-		if p == "*" {
-			return true
-		}
-		active[p] = true
-	}
-	for _, p := range strings.Split(fromEnv, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			if p == "*" {
-				return true
-			}
-			active[p] = true
-		}
-	}
-	for _, p := range serviceProfiles {
-		if active[p] {
-			return true
-		}
-	}
-	return false
-}
+const (
+	portRangeMessage = "This published port is a range, so it was not checked."
+	portRangeAdvice  = "Check that a port in this range is free on the host."
+)
+
+// An empty host port or 0 lets Docker choose any free port.
+func randomPort(published string) bool { return published == "" || published == "0" }

@@ -56,7 +56,6 @@ func TestRuntimeGuardsNoFalseWarnings(t *testing.T) {
 		{"newer-unknown", "\"restart\":\"always\",\"pre_start\":[{\"per_replica\":true}],\"deploy\":{\"restart_policy\":{\"delay\":\"5s\"}}", "5.7.0"},
 		{"older-unknown", "\"restart\":\"always\",\"pre_start\":[{\"per_replica\":true}],\"deploy\":{\"restart_policy\":{\"delay\":\"5s\"}}", "2.39.0"},
 		{"invalid-version", "\"restart\":\"always\",\"pre_start\":[{\"per_replica\":true}],\"deploy\":{\"restart_policy\":{\"delay\":\"5s\"}}", "unknown"},
-		{"inactive-profile", "\"restart\":\"always\",\"pre_start\":[{\"per_replica\":true}],\"deploy\":{\"restart_policy\":{\"delay\":\"5s\"}},\"profiles\":[\"debug\"]", "5.5.1"},
 		{"only-delay", "\"deploy\":{\"restart_policy\":{\"delay\":\"5s\"}}", "5.5.1"},
 		{"no-restart-delay", "\"restart\":\"no\",\"deploy\":{\"restart_policy\":{\"delay\":\"5s\"}}", "5.5.1"},
 		{"max-zero", "\"restart\":\"always\",\"deploy\":{\"restart_policy\":{\"max_attempts\":0,\"condition\":\"any\"}}", "5.5.1"},
