@@ -9,9 +9,9 @@ Results for 0.5.0, 60 changes and 8 blockers:
 | Debian 13 server | 29.10.2 | 5.8.1, 2.40.3, 2.20.3 | all 68 |
 | Linux in a container | 24, 27, 28, 29 | 2.29.1, 2.33.0, 2.40.3, 5.8.1, 2.24.7, 2.20.3 | the 60 changes |
 | Rootless Docker | 29 | 5.8.1 | the 8 blockers |
-| Windows 11, Docker Desktop | 29.9.3 | 5.7.0 | WINDOWS |
+| Windows 11, Docker Desktop | 29.9.3 | 5.7.0 | all 68 |
 
-The binary was also started on ten Linux distributions, and the `.deb` installed and removed on Debian 13, Ubuntu 24.04 and Ubuntu 26.04. The arm64 files were built but not run.
+The binary was also started on ten Linux distributions, and the `.deb` installed and removed on Debian 13, Ubuntu 24.04 and Ubuntu 26.04. The arm64 binary was run with emulation, not on real ARM hardware.
 
 The same comparison found two behaviors of Compose worth knowing:
 
