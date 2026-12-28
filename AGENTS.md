@@ -1,23 +1,13 @@
-# BeforeUp project rules
+# Rules for this project
 
-BeforeUp exists to find a few host-side problems before a Docker Compose project starts. Keep the scope narrow and use Docker Compose's own resolution semantics.
+BeforeUp predicts what `docker compose up -d` will do, why, and what will be lost. Every feature must serve one of these questions.
 
-- Keep the command read-only. Do not execute `up`, `down`, `pull`, `build` or mutate the Docker daemon.
-- Do not print interpolated environment values or raw Docker Compose errors.
-- A busy port is a warning, not proof of failure; attribute Docker port ownership.
-- `docker compose config` already returns only the services of active profiles, including those set in `.env`. Do not filter them again.
-- The comparison feature must only read running state; do not imply unchanged app or image behavior from matching ports and mounts.
-- Never include interpolated bind-source paths or raw Compose error details in reports.
-- Remote contexts must skip local host checks.
-- Preserve both healthy and failing cases in tests.
-- Use concise, factual English. Keep README.fr.md aligned.
-- Public files must not contain a contact email address; use the issue tracker or https://vitrine.bar/.
-- Never claim external adoption or test results without evidence.
-- Keep Git author and committer metadata on the owner's GitHub noreply identity. Follow the owner's canonical workspace GitHub write rules; do not use an assistant connector for commits.
-- Run tests and package validation locally on the owner's personal VPS.
-
-- Comparing declared environment values reads secrets through Docker inspect. Keep values in memory; report only counts and never print the variable name, value or raw inspect output.
-
-- Docker Desktop Linux is VM-backed even when it exposes a local Unix socket: skip workstation host probes.
-- Rootless mount access and cross-family IPv4/IPv6 overlaps are uncertain without independent proof; never claim a confirmed blocker from those heuristics alone.
-- `--strict` may fail CI on warnings, but must never re-label a warning as a blocker.
+- Read only. Never run `up`, `down`, `pull`, `build` or any command that changes Docker.
+- Never print values of environment variables or labels, commands, host paths, or raw errors from Docker and Compose. Names of variables, services, networks and volumes are fine.
+- Compose decides. Use its configuration and its hashes rather than reimplementing its rules. Where its behavior depends on the version, cite the version.
+- A blocker means `up` fails. If that is not certain, it is a warning. If BeforeUp does not know, it says so.
+- A new rule needs a scenario in `tests/oracle.py`, checked against the real command, and a unit test.
+- Standard library only.
+- Short, plain English in messages. Keep README.fr.md aligned with README.md.
+- No claim about tests, users or systems without evidence.
+- Commits use the owner's GitHub noreply address. No contact email in public files.

@@ -1,101 +1,78 @@
-<img src="assets/readme-banner.webp" alt="BeforeUp : contrôles Docker Compose avant déploiement" width="100%">
-
-<p align="center">
-  <a href="https://github.com/BreezeDelegate/beforeup/releases/latest"><img alt="Dernière version stable" src="https://img.shields.io/github/v/release/BreezeDelegate/beforeup?label=stable%20release" /></a>
-  <img alt="Licence MIT" src="https://img.shields.io/github/license/BreezeDelegate/beforeup" />
-</p>
+<img src="assets/readme-banner.webp" alt="BeforeUp" width="100%">
 
 [English](README.md)
 
-`docker compose config` vous dit qu'un fichier Compose est valide. Il ne vous dit pas qu'un port est déjà pris, qu'un dossier monté est absent, ou que votre prochain `up` va changer un volume. BeforeUp le fait, avant le déploiement.
+**Voir ce que `docker compose up` va faire avant de le lancer : ce qui change, pourquoi, et ce que vous perdriez.**
 
-C'est un petit outil en ligne de commande, avec deux commandes. Les deux se contentent de lire : elles ne démarrent, n'arrêtent, ne téléchargent, ne construisent et ne modifient rien.
+![BeforeUp dans un terminal](assets/demo.gif)
 
-- `beforeup check` regarde la machine : ports occupés, dossiers absents, accès à Docker, espace disque, et réglages risqués comme le mode privilégié.
-- `beforeup compare` fait la même chose, puis compare votre fichier aux conteneurs déjà en marche : ports, montages, environnement et images.
+Vous modifiez un fichier Compose, vous lancez `docker compose up -d`, et des conteneurs sont recréés. Compose ne dit pas pourquoi. Il ne dit pas non plus que le nouveau volume de la base est vide, ni que les photos envoyées dans le conteneur ont disparu.
 
-## Exemple
-
-Le site tourne. J'ai changé un port, un dossier et une variable dans son fichier Compose :
+BeforeUp vous le dit avant :
 
 ```text
-$ beforeup compare -f compose.yaml
-BeforeUp / shop
+$ beforeup
+docker compose up would do this for shop:
 
-PASS    COMPOSE         Docker Compose configuration is valid.
-WARNING ENV_CHANGED     1 declared environment setting(s) differ from the running container.
-        Service: web
-WARNING PORT_ADDED      Proposed published port is not used by the running service: 127.0.0.1:18081/tcp
-        Service: web
-WARNING MOUNT_SOURCE_CHANGED 1 proposed data mount source(s) differ from the running service.
-        Service: web
+  ~ app    will be recreated
+      environment  API_URL changed
+  = cache  stays as it is
+  ~ db     will be recreated
+      volumes      /var/lib/postgresql/data: volume shop_pgdata -> shop_db-data
+
+WARNING  app: 3 files written inside the container will be lost: /app/uploads (3).
+         To keep them, copy them out with docker cp, then mount a volume there.
+WARNING  db: /var/lib/postgresql/data will use volume shop_db-data instead. The new container will not see the current files.
+         The old data stays on the machine. Copy it over if the service needs it.
+
+2 to recreate, 1 unchanged. 2 warnings. Nothing was changed.
 ```
 
-*Extrait : le vrai rapport donne aussi un conseil pour chaque avertissement. Les messages de l'outil sont en anglais.*
+Il trouve aussi ce qui ferait échouer `up` : un port déjà pris et par qui, un réseau externe absent, un nom de conteneur déjà utilisé, un dossier manquant.
 
-Voici `check` sur un fichier que Compose accepte, avec un port occupé et un dossier absent ([MP4](assets/demo-preflight.mp4)) :
+Il ne fait que lire. Il ne démarre, n'arrête, ne télécharge, ne construit et ne supprime rien, et n'affiche jamais la valeur de vos variables. Ses messages sont en anglais.
 
-![Terminal : Docker Compose accepte le fichier, puis BeforeUp signale un port occupé et un dossier absent](assets/demo-preflight.gif)
+## Installer
 
-## Installation
-
-Il faut Linux, Docker avec Compose v2, et `ss` (paquet `iproute2`).
-
-**Debian ou Ubuntu, amd64.** Téléchargez `beforeup_0.4.6_amd64.deb` et `SHA256SUMS` depuis la [version v0.4.6](https://github.com/BreezeDelegate/beforeup/releases/tag/v0.4.6), puis :
+**Linux** (amd64 ou arm64) :
 
 ```sh
-sha256sum -c SHA256SUMS --ignore-missing
-sudo apt install ./beforeup_0.4.6_amd64.deb
+curl -fsSL https://raw.githubusercontent.com/BreezeDelegate/beforeup/main/install.sh | sh
 ```
 
-**Autres systèmes Linux.** La même page propose des archives `amd64` et `arm64`. Avec Go 1.24 ou plus récent, vous pouvez aussi le compiler :
+Le [script](install.sh) télécharge la dernière version, vérifie sa somme de contrôle et place un seul fichier dans `~/.local/bin`. Il existe aussi des paquets `.deb`.
+
+**Windows** avec Docker Desktop : téléchargez le zip de la [dernière version](https://github.com/BreezeDelegate/beforeup/releases/latest) et placez `beforeup.exe` dans un dossier de votre `PATH`.
+
+**Depuis les sources**, avec Go 1.24 ou plus récent : `go install github.com/BreezeDelegate/beforeup@latest`
+
+Il faut Docker Compose 2.20 ou plus récent.
+
+## Utiliser
+
+Lancez-le dans le dossier de votre projet. Les options sont celles de Docker Compose :
 
 ```sh
-git clone https://github.com/BreezeDelegate/beforeup.git
-cd beforeup
-go build -o beforeup .
+beforeup
+beforeup -f compose.yaml -f prod.yaml --env-file prod.env --profile debug
 ```
 
-**Windows.** Une [version expérimentale](docs/windows-preview.md) existe pour Docker Desktop avec des conteneurs Linux. Elle ne contrôle ni les ports, ni les dossiers, ni le disque de la machine.
-
-En savoir plus (en anglais) : [installation](docs/install.md), [systèmes testés](docs/platform-support.md).
-
-## Utilisation
-
-Lancez-le dans le dossier de votre projet Compose :
+Pour ne déployer que si rien ne bloque :
 
 ```sh
-beforeup check
-beforeup compare
-beforeup check -f compose.yaml -f override.yaml --env-file staging.env --profile debug
-beforeup compare --strict --format json
+beforeup && docker compose up -d
 ```
 
-`-f`, `--env-file` et `--profile` fonctionnent comme dans Docker Compose et peuvent être répétés. BeforeUp avertit sous 2 Gio d'espace libre ; changez ce seuil avec `--min-free-gib N`, ou mettez `0` pour le désactiver.
+`beforeup check` regarde seulement le fichier et la machine, et ajoute des conseils sur les réglages risqués comme le mode privilégié. `--format json` sert aux scripts, `--strict` s'arrête aussi sur les avertissements. Voir [tous les messages](docs/findings.md) et [l'usage dans un pipeline](docs/ci.md), en anglais.
 
-Un **blocage** (`BLOCKER`) empêchera le déploiement. Un **avertissement** (`WARNING`) mérite un coup d'œil, mais peut être normal. La [liste des diagnostics](docs/findings.md) (en anglais) les explique un par un.
+## Et `docker compose up --dry-run` ?
 
-| Code de sortie | Signification |
-| --- | --- |
-| `0` | Aucun blocage. Il peut y avoir des avertissements. |
-| `1` | Au moins un blocage, ou un avertissement avec `--strict`. |
-| `2` | Le projet n'a pas pu être lu, ou la commande est incorrecte. |
+Cette commande liste ce que Compose ferait, et elle est utile. Pour l'exemple ci-dessus, elle affiche `Container shop-db-1 Recreate`, sans raison et sans un mot sur le volume vide. BeforeUp répond à ces deux questions.
 
-Pour un déploiement automatisé, voir le [guide CI](docs/ci.md) (en anglais).
+## Peut-on s'y fier ?
 
-## Limites
+BeforeUp ne devine pas si un conteneur est à jour : il demande à Compose l'empreinte que Compose utilise lui-même. Un [script de test](tests/oracle.py) compare ensuite ses réponses au vrai `docker compose up` dans 68 situations. La page [How it was tested](docs/testing.md) donne les versions, les systèmes et les limites connues.
 
-- Un rapport sans anomalie ne garantit pas un déploiement réussi. BeforeUp ne peut pas savoir si une image se téléchargera ni si votre application fonctionnera.
-- `compare` ne voit que les conteneurs en marche. Il ne regarde ni les commandes, ni les réseaux, ni les images distantes, et laisse de côté les services à plusieurs répliques.
-- Les plages de ports ne sont pas contrôlées.
-- Avec un Docker distant ou Docker Desktop, les ports, les dossiers et le disque de la machine ne sont pas contrôlés.
-- Docker rootless, SELinux et IPv6 ne sont testés qu'en partie.
-- Les avertissements de sécurité signalent des réglages à relire. BeforeUp n'est pas un scanner de vulnérabilités.
+S'il se trompe sur votre projet, [ouvrez un ticket](https://github.com/BreezeDelegate/beforeup/issues) avec un petit exemple, sans mot de passe.
 
-Les rapports ne contiennent jamais les valeurs d'environnement ni les chemins de vos dossiers montés. Les détails sont dans les [notes de sécurité](SECURITY.md) (en anglais).
-
-## Aide et contributions
-
-Les [problèmes courants de Docker Compose](docs/common-issues.md) (en anglais) montrent des cas réels, y compris ceux que Docker résout déjà seul. Si BeforeUp vous donne un mauvais avertissement, [ouvrez un ticket](https://github.com/BreezeDelegate/beforeup/issues) avec un petit exemple, sans mot de passe ni donnée privée. Voir aussi [CONTRIBUTING.md](CONTRIBUTING.md).
-
-[Licence MIT](LICENSE). Réalisé par [BreezeDelegate](https://github.com/BreezeDelegate) ; activité professionnelle sur [vitrine.bar](https://vitrine.bar/).
+[Licence MIT](LICENSE)
