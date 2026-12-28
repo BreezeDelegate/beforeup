@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+False warnings removed, each reproduced with Docker Compose 5.8.1 and Docker Engine 29.10.2:
+
+- Values and paths containing a dollar sign no longer appear as changed or missing.
+- Files behind Compose `secrets` and `configs`, and anonymous volumes created by an image such as `redis:7-alpine`, no longer appear as removed mounts.
+- A UDP port already published by the same service is recognized instead of being reported as busy.
+- Containers started with `docker compose run` no longer count as replicas.
+- Port `0` (any free port) is no longer reported as invalid, and `github.com/...` build contexts are no longer treated as local folders.
+- An IPv6 loopback listener no longer conflicts with a port published on `0.0.0.0` only.
+
+Missed problems now found:
+
+- Services enabled by `COMPOSE_PROFILES` in the project's `.env` file were silently skipped. BeforeUp now relies on the services selected by Compose.
+- A published port range no longer comes with a passing port check, since ranges are not checked.
+- Listeners tied to a network interface, such as `127.0.0.53%lo`, are now matched.
+- The time limit now also applies to the Compose plugin process.
+
+Clearer messages: missing `docker` command, Compose timeout, ports used by a container outside Compose. `--version`, `-v` and `beforeup compare --help` now work as expected.
+
+The READMEs are shorter; the full list of diagnostics moved to `docs/findings.md`.
+
 ## 0.4.6 (Linux stable, Windows amd64 experimental)
 
 - Add read-only, warning-only checks for selected high-risk resolved Docker Compose settings: privileged mode, sensitive capabilities, disabled confinement, Docker socket bind sources and host namespaces.

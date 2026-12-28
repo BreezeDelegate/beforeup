@@ -1,5 +1,12 @@
 # Project status
 
+## 28 December 2026: full review, not released
+
+- The published v0.4.6 binary was run against disposable Compose projects on the Debian VPS (Engine 29.10.2, Compose 5.8.1). It reported changes on an unchanged project: dollar signs, file-based secrets and configs, volumes declared by an image, one-off containers and UDP ports. It also skipped services enabled by `COMPOSE_PROFILES` in `.env`.
+- Each case has a Go test that failed on the v0.4.6 code first. The corrected binary was then run on the same projects and reported no false change. See the Unreleased section of the [changelog](../CHANGELOG.md).
+- Passed: `make check`, race detector, opt-in Compose integration, 20-case Compose matrix, CI contract and the live comparison script. All test containers, volumes and networks were removed.
+- Not repeated: native Windows run (Docker Desktop was stopped), package installation, ARM64 hardware, and the four Compose versions covered by the runtime guards.
+
 ## 18 November 2026: v0.4.6 published, Linux stable and Windows experimental
 
 - [Public release v0.4.6](https://github.com/BreezeDelegate/beforeup/releases/tag/v0.4.6) was published from annotated tag at commit `177792b9ebeb1a86b9e19474f36fda8861dbc48e`, with Linux amd64/arm64 tarballs and Debian packages, an explicitly experimental Windows amd64 ZIP, and `SHA256SUMS`.
